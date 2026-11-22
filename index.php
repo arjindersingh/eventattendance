@@ -56,19 +56,10 @@ function removeTemporaryDirectory(string $directory): void
     rmdir($directory);
 }
 
-function writeAttendanceWorkbook(array $records): void
+function writeSpreadsheetWorkbook(string $target, string $sheetTitle, array $headers, array $dataRows): void
 {
-    $target = __DIR__ . '/Attendance.xlsx';
     $temporaryWorkbook = $target . '.tmp';
-
-    $headers = ['SN', 'Name', 'Designation', 'Institution', 'Whatsapp', 'Check-in time'];
-    $rows = [$headers];
-    foreach ($records as $record) {
-        $rows[] = [
-            $record['sn'], $record['name'], $record['designation'],
-            $record['institution'], $record['whatsapp'], $record['checkedInAt'],
-        ];
-    }
+    $rows = array_merge([$headers], $dataRows);
 
     $sheetRows = '';
     foreach ($rows as $rowIndex => $row) {
@@ -79,39 +70,117 @@ function writeAttendanceWorkbook(array $records): void
             for ($index = $columnIndex + 1; $index > 0; $index = intdiv($index - 1, 26)) {
                 $column = chr(65 + (($index - 1) % 26)) . $column;
             }
-            $text = htmlspecialchars((string) $value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+            $text = htmlspecialchars((string) ($value ?? ''), ENT_XML1 | ENT_QUOTES, 'UTF-8');
             $cells .= '<c r="' . $column . $number . '" t="inlineStr"><is><t xml:space="preserve">' . $text . '</t></is></c>';
         }
         $sheetRows .= '<row r="' . $number . '">' . $cells . '</row>';
     }
 
+    $safeSheetTitle = htmlspecialchars($sheetTitle, ENT_XML1 | ENT_QUOTES, 'UTF-8');
     $parts = [
         '[Content_Types].xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
         '_rels/.rels' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        'xl/workbook.xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Attendance" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        'xl/workbook.xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="' . $safeSheetTitle . '" sheetId="1" r:id="rId1"/></sheets></workbook>',
         'xl/_rels/workbook.xml.rels' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
         'xl/worksheets/sheet1.xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' . $sheetRows . '</sheetData></worksheet>',
     ];
 
     if (!class_exists('ZipArchive')) {
-        throw new RuntimeException('Enable the PHP zip extension to write Attendance.xlsx.');
+        throw new RuntimeException('Enable the PHP zip extension to write Excel workbooks.');
     }
     @unlink($temporaryWorkbook);
     $zip = new ZipArchive();
     if ($zip->open($temporaryWorkbook, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-        throw new RuntimeException('Could not create Attendance.xlsx.');
+        throw new RuntimeException('Could not create workbook ' . basename($target) . '.');
     }
     foreach ($parts as $relativePath => $contents) {
         $zip->addFromString($relativePath, $contents);
     }
     if (!$zip->close() || !is_file($temporaryWorkbook)) {
         @unlink($temporaryWorkbook);
-        throw new RuntimeException('Could not create Attendance.xlsx.');
+        throw new RuntimeException('Could not create workbook ' . basename($target) . '.');
     }
     if (!@rename($temporaryWorkbook, $target)) {
         @unlink($temporaryWorkbook);
-        throw new RuntimeException('Could not save Attendance.xlsx. Close it if it is open in Excel.');
+        throw new RuntimeException('Could not save ' . basename($target) . '. Close it if it is open in Excel.');
     }
+}
+
+function writeAttendanceWorkbook(array $records): void
+{
+    $headers = ['SN', 'Name', 'Designation', 'Institution', 'Whatsapp', 'Check-in time'];
+    $dataRows = [];
+    foreach ($records as $record) {
+        $dataRows[] = [
+            $record['sn'] ?? '',
+            $record['name'] ?? '',
+            $record['designation'] ?? '',
+            $record['institution'] ?? '',
+            $record['whatsapp'] ?? '',
+            $record['checkedInAt'] ?? '',
+        ];
+    }
+    writeSpreadsheetWorkbook(__DIR__ . '/Attendance.xlsx', 'Attendance', $headers, $dataRows);
+}
+
+function writeAbsenteesWorkbook(array $absentees): void
+{
+    $headers = ['SN', 'Name', 'Designation', 'Institution', 'Whatsapp', 'Status'];
+    $dataRows = [];
+    foreach ($absentees as $record) {
+        $dataRows[] = [
+            $record['sn'] ?? '',
+            $record['name'] ?? '',
+            $record['designation'] ?? '',
+            $record['institution'] ?? '',
+            $record['whatsapp'] ?? '',
+            'Absent',
+        ];
+    }
+    writeSpreadsheetWorkbook(__DIR__ . '/Absentees.xlsx', 'Absentees', $headers, $dataRows);
+}
+
+function updateAbsenteesWorkbook(?array $roster = null, ?array $attendance = null): array
+{
+    $rosterFile = __DIR__ . '/data/roster.json';
+    $attendanceFile = __DIR__ . '/data/attendance.json';
+    if ($roster === null) {
+        $roster = is_file($rosterFile) ? json_decode((string) file_get_contents($rosterFile), true) : [];
+    }
+    if ($attendance === null) {
+        $attendance = is_file($attendanceFile) ? json_decode((string) file_get_contents($attendanceFile), true) : [];
+    }
+    $roster = is_array($roster) ? $roster : [];
+    $attendance = is_array($attendance) ? $attendance : [];
+
+    $attendedSns = [];
+    foreach ($attendance as $record) {
+        $sn = trim((string) ($record['sn'] ?? ''));
+        if ($sn !== '') {
+            $attendedSns[$sn] = true;
+        }
+    }
+
+    $absentees = [];
+    foreach ($roster as $person) {
+        $sn = trim((string) ($person['sn'] ?? ''));
+        if ($sn !== '' && !isset($attendedSns[$sn])) {
+            $absentees[] = $person;
+        }
+    }
+
+    $directory = __DIR__ . '/data';
+    if (!is_dir($directory)) {
+        @mkdir($directory, 0775, true);
+    }
+    $absenteesFile = $directory . '/absentees.json';
+    @file_put_contents($absenteesFile, json_encode($absentees, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), LOCK_EX);
+    try {
+        writeAbsenteesWorkbook($absentees);
+    } catch (Throwable $e) {
+        error_log('Could not write Absentees.xlsx: ' . $e->getMessage());
+    }
+    return $absentees;
 }
 
 if (isset($_GET['action'])) {
@@ -202,7 +271,93 @@ if (isset($_GET['action'])) {
         } catch (Throwable $error) {
             respondJson(['error' => $error->getMessage(), 'record' => $record], 500);
         }
+        // Rebuild absentees after every successful check-in
+        $rosterFile = __DIR__ . '/data/roster.json';
+        $roster = is_file($rosterFile) ? json_decode((string) file_get_contents($rosterFile), true) : [];
+        updateAbsenteesWorkbook(is_array($roster) ? $roster : [], $records);
         respondJson(['record' => $record, 'duplicate' => false]);
+    }
+    if ($action === 'save-roster' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $input = json_decode((string) file_get_contents('php://input'), true);
+        $roster = $input['roster'] ?? [];
+        if (!is_array($roster)) {
+            respondJson(['error' => 'Invalid roster data.'], 422);
+        }
+        $directory = __DIR__ . '/data';
+        if (!is_dir($directory) && !mkdir($directory, 0775, true)) {
+            respondJson(['error' => 'Could not create data folder.'], 500);
+        }
+        $rosterFile = $directory . '/roster.json';
+        if (file_put_contents($rosterFile, json_encode($roster, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), LOCK_EX) === false) {
+            respondJson(['error' => 'Could not save roster data.'], 500);
+        }
+        // Rebuild absentees based on new roster + existing attendance
+        $absentees = updateAbsenteesWorkbook($roster);
+        respondJson(['saved' => true, 'count' => count($roster), 'absentees' => count($absentees)]);
+    }
+    if ($action === 'absentees' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        $rosterFile = __DIR__ . '/data/roster.json';
+        $absenteesFile = __DIR__ . '/data/absentees.json';
+        if (!is_file($absenteesFile) && is_file($rosterFile)) {
+            // Recompute on-demand if absentees.json hasn't been built yet
+            updateAbsenteesWorkbook();
+        }
+        $absentees = is_file($absenteesFile) ? json_decode((string) file_get_contents($absenteesFile), true) : [];
+        respondJson(['absentees' => is_array($absentees) ? $absentees : []]);
+    }
+    if ($action === 'send-absent' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $input = json_decode((string) file_get_contents('php://input'), true);
+        $row = is_array($input['record'] ?? null) ? $input['record'] : [];
+        $phone = preg_replace('/\D+/', '', (string) ($row['whatsapp'] ?? ''));
+        if (strlen($phone) > 10 && str_starts_with($phone, '91')) {
+            $phone = substr($phone, 2);
+        }
+        $password = (string) ($_SESSION['bhsms_password'] ?? (getenv('BHSMS_PASSWORD') ?: ''));
+        $template = preg_match('/^[A-Za-z0-9_]{1,100}$/', (string) ($input['template'] ?? '')) ? (string) $input['template'] : (string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: 'education_conclave_qr_pass'));
+        $missing = [];
+        if ($password === '') {
+            $missing[] = 'WhatsApp API password';
+        }
+        if ($phone === '') {
+            $missing[] = 'WhatsApp number for this person';
+        }
+        if ($missing) {
+            respondJson(['sent' => false, 'error' => 'Missing: ' . implode('; ', $missing) . '.']);
+        }
+        if (!getenv('BHSMS_CA_BUNDLE') && is_file(__DIR__ . '/data/cacert.pem')) {
+            putenv('BHSMS_CA_BUNDLE=' . __DIR__ . '/data/cacert.pem');
+        }
+        $parameters = [
+            'user'     => (string) ($_SESSION['bhsms_user'] ?? (getenv('BHSMS_USER') ?: 'InnocentWTS')),
+            'pass'     => $password,
+            'sender'   => getenv('BHSMS_SENDER') ?: 'BUZWAP',
+            'phone'    => $phone,
+            'text'     => $template,
+            'priority' => 'wa',
+            'stype'    => 'normal',
+            'Params'   => implode(',', array_map(
+                static fn(string $key): string => str_replace(',', ' ', (string) ($row[$key] ?? '')),
+                ['name', 'designation', 'institution']
+            )),
+        ];
+        $apiUrl = getenv('BHSMS_API_URL') ?: 'http://bhashsms.com/api/sendmsg.php';
+        $curl = curl_init($apiUrl . '?' . http_build_query($parameters, '', '&', PHP_QUERY_RFC3986));
+        curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_TIMEOUT => 30]);
+        if (getenv('BHSMS_CA_BUNDLE')) {
+            curl_setopt($curl, CURLOPT_CAINFO, (string) getenv('BHSMS_CA_BUNDLE'));
+        }
+        $response = curl_exec($curl);
+        $curlError = curl_error($curl);
+        $httpStatus = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        curl_close($curl);
+        $sent = $response !== false && $httpStatus >= 200 && $httpStatus < 300 && !preg_match('/\b(error|failed|invalid|denied)\b/i', (string) $response);
+        $sentAt = $sent ? date(DATE_ATOM) : '';
+        respondJson([
+            'sent'             => $sent,
+            'sentAt'           => $sentAt,
+            'error'            => $sent ? '' : ($curlError ?: trim((string) $response) ?: 'Provider returned HTTP ' . $httpStatus),
+            'providerResponse' => substr(trim((string) $response), 0, 300),
+        ]);
     }
     if ($action === 'create-and-send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $input = json_decode((string) file_get_contents('php://input'), true);
@@ -484,6 +639,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         .send-qr-table tbody tr:hover .whatsapp-column{background:#fff4c9}
         .send-qr-table thead .whatsapp-column{background:#287b67}
         .send-qr-table{min-width:860px}.send-qr-table .whatsapp-column{position:sticky;right:0;z-index:1;background:white;box-shadow:-5px 0 8px -8px #17221d80}.send-qr-table thead .whatsapp-column{z-index:2;background:#f8f9f6}
+        /* Absentees tab */
+        .absentees-settings-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.absentees-overview{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 18px;margin-bottom:16px;border-radius:7px;background:#fdf2f0}.absentees-overview .big-number{font:700 27px Manrope,sans-serif;color:#a8412c}.absentees-overview p{margin:3px 0 0;color:#8d5950;font-size:11px}.absentee-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.absentees-settings-modal{display:none;position:fixed;inset:0;z-index:20;background:#17221d55;align-items:center;justify-content:center}.absentees-settings-modal.open{display:flex}.settings-card{width:min(440px,94vw);padding:24px;border-radius:10px;background:white;box-shadow:0 12px 44px #17221d28}.settings-card h3{margin:0 0 16px;font:700 15px Manrope,sans-serif}.settings-card .field{margin-bottom:12px}.settings-card-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}.send-status-cell{font-size:11px;color:var(--muted)}.send-status-cell.ok{color:#287b58}.send-status-cell.err{color:#a8412c}
     </style>
 </head>
 <body>
@@ -497,6 +654,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             <button class="tab" role="tab" aria-selected="false" data-tab="spreadsheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9m6 12V9"/></svg><span>Spreadsheet</span></button>
             <button class="tab" role="tab" aria-selected="false" data-tab="attendance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m5 12 4 4L19 6"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>Attendance</span></button>
             <button class="tab" role="tab" aria-selected="false" data-tab="music"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Music</span></button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="absentees"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/><line x1="17" y1="11" x2="23" y2="11"/></svg><span>Absentees</span></button>
         </nav>
         <section class="panel" id="panel" role="tabpanel" tabindex="0"></section>
     </main>
@@ -504,6 +662,19 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
 <input class="visually-hidden" id="spreadsheet-input" type="file" accept=".xlsx,.xls,.csv">
 <input class="visually-hidden" id="music-input" type="file" accept="audio/*" multiple>
 <div id="toast-root" aria-live="polite"></div><audio id="audio-player"></audio>
+<div class="absentees-settings-modal" id="absentees-settings-modal" role="dialog" aria-modal="true" aria-label="Absentees WhatsApp settings">
+  <div class="settings-card">
+    <h3>Absentees WhatsApp Settings</h3>
+    <div class="field"><label for="absent-wa-username">WhatsApp API username</label><input id="absent-wa-username" type="text" autocomplete="username"></div>
+    <div class="field"><label for="absent-wa-password">WhatsApp API password</label><input id="absent-wa-password" type="password" autocomplete="new-password" placeholder="Enter API password"></div>
+    <div class="field"><label for="absent-wa-template">WhatsApp template name</label><input id="absent-wa-template" type="text" autocomplete="off"></div>
+    <p class="field-hint" id="absent-settings-status"></p>
+    <div class="settings-card-actions">
+      <button class="button" id="absent-settings-cancel">Cancel</button>
+      <button class="button primary" id="absent-settings-save">Save settings</button>
+    </div>
+  </div>
+</div>
 <script>
 (() => {
     const serverSheets = <?= $spreadsheetFilesJson ?: '[]' ?>;
@@ -847,6 +1018,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         saveCache();
         render();
         toast(`${records.length} records loaded from "${sheetName}".`);
+        // Sync fresh roster to server so absentees can be computed server-side
+        syncRosterToServer().catch(() => {});
     }
 
     async function loadSpreadsheetFromFolder(name, preferredSheet = '') {
@@ -1044,6 +1217,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             result.classList.remove('hidden');
             if (!saved.duplicate) await announceWelcome(row);
             if (activeTab === 'attendance') renderAttendance();
+            if (activeTab === 'absentees') renderAbsentees();
             resumeScanning(900);
         } catch (error) {
             const result = document.querySelector('#scan-result');
@@ -1149,7 +1323,269 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             if (!response.ok) throw new Error(result.error || 'Could not load attendance history.');
             attendanceRows = result.records || [];
             if (activeTab === 'attendance') renderAttendance();
+            if (activeTab === 'absentees') renderAbsentees();
         } catch (error) { toast(error.message || 'Could not load attendance history.'); }
+    }
+
+    // ── Absentees settings (stored in localStorage only, never sent to server alone) ──
+    const absenteesSettingsKey = 'gather-absentees-settings-v1';
+    let absenteesSettings = { username: '', password: '', template: '' };
+    try {
+        const saved = JSON.parse(localStorage.getItem(absenteesSettingsKey));
+        if (saved && typeof saved === 'object') {
+            absenteesSettings.username = saved.username || '';
+            absenteesSettings.password = saved.password || '';
+            absenteesSettings.template = saved.template || '';
+        }
+    } catch {}
+
+    function saveAbsenteesSettings() {
+        localStorage.setItem(absenteesSettingsKey, JSON.stringify(absenteesSettings));
+    }
+
+    function openAbsenteesSettings() {
+        const modal = document.querySelector('#absentees-settings-modal');
+        document.querySelector('#absent-wa-username').value = absenteesSettings.username || apiUsername;
+        document.querySelector('#absent-wa-password').value = '';
+        document.querySelector('#absent-wa-template').value = absenteesSettings.template || apiTemplate;
+        document.querySelector('#absent-settings-status').textContent = absenteesSettings.password ? 'Password is saved for this session.' : 'Password not set yet.';
+        modal.classList.add('open');
+        document.querySelector('#absent-wa-username').focus();
+    }
+
+    function closeAbsenteesSettings() {
+        document.querySelector('#absentees-settings-modal').classList.remove('open');
+    }
+
+    document.querySelector('#absent-settings-cancel').addEventListener('click', closeAbsenteesSettings);
+    document.querySelector('#absentees-settings-modal').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeAbsenteesSettings(); });
+    document.querySelector('#absent-settings-save').addEventListener('click', () => {
+        const u = document.querySelector('#absent-wa-username').value.trim();
+        const p = document.querySelector('#absent-wa-password').value;
+        const t = document.querySelector('#absent-wa-template').value.trim();
+        if (!u) { document.querySelector('#absent-settings-status').textContent = 'Enter a username.'; return; }
+        absenteesSettings.username = u;
+        if (p) absenteesSettings.password = p;
+        if (t) absenteesSettings.template = t;
+        saveAbsenteesSettings();
+        // Also sync to main API credentials if they differ
+        if (u !== apiUsername || p) {
+            fetch('?action=credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p || '' }) }).catch(() => {});
+        }
+        document.querySelector('#absent-settings-status').textContent = 'Settings saved.';
+        setTimeout(closeAbsenteesSettings, 700);
+        if (activeTab === 'absentees') renderAbsentees();
+    });
+
+    let absenteeRows = [];
+    let absenteeSendLog = {};
+
+    async function loadAbsentees() {
+        try {
+            const r = await fetch('?action=absentees');
+            const j = await r.json();
+            if (!r.ok) throw new Error(j.error || 'Could not load absentees.');
+            absenteeRows = j.absentees || [];
+        } catch (err) { toast(err.message || 'Could not load absentees.'); }
+    }
+
+    async function syncRosterToServer() {
+        if (!records.length) return;
+        try {
+            const r = await fetch('?action=save-roster', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ roster: records })
+            });
+            const j = await r.json();
+            if (!r.ok) throw new Error(j.error || 'Could not sync roster.');
+            absenteeRows = j.absentees !== undefined
+                ? records.filter(rec => !attendanceRows.some(a => a.sn === rec.sn))
+                : absenteeRows;
+        } catch (err) { /* silent; absentees computed client-side as fallback */ }
+    }
+
+    function computeAbsenteesClientSide() {
+        const attendedSns = new Set(attendanceRows.map(r => String(r.sn).trim()));
+        return records.filter(r => !attendedSns.has(String(r.sn).trim()));
+    }
+
+    function exportAbsenteesExcel(rows) {
+        // Build a CSV and trigger download (XLSX.utils is already available via SheetJS)
+        if (window.XLSX) {
+            const wsData = [
+                ['SN', 'Name', 'Designation', 'Institution', 'Whatsapp', 'Status'],
+                ...rows.map(r => [r.sn, r.name, r.designation, r.institution, r.whatsapp, 'Absent'])
+            ];
+            const ws = XLSX.utils.aoa_to_sheet(wsData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Absentees');
+            XLSX.writeFile(wb, 'Absentees.xlsx');
+        } else {
+            const header = ['SN', 'Name', 'Designation', 'Institution', 'Whatsapp', 'Status'];
+            const csvRows = [header, ...rows.map(r => [r.sn, r.name, r.designation, r.institution, r.whatsapp, 'Absent'])];
+            const csv = csvRows.map(row => row.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+            link.download = 'Absentees.csv';
+            link.click();
+            URL.revokeObjectURL(link.href);
+        }
+    }
+
+    async function sendAbsentWhatsApp(row, statusCell) {
+        const template = absenteesSettings.template || apiTemplate;
+        const username = absenteesSettings.username || apiUsername;
+        const password = absenteesSettings.password;
+        if (!password) { toast('Set WhatsApp password in Absentees Settings first.'); return; }
+        if (!row.whatsapp) { if (statusCell) { statusCell.textContent = 'No WhatsApp number'; statusCell.className = 'send-status-cell err'; } return; }
+        if (statusCell) { statusCell.textContent = 'Sending…'; statusCell.className = 'send-status-cell'; }
+        try {
+            const r = await fetch('?action=send-absent', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ record: row, template })
+            });
+            const j = await r.json();
+            if (j.sent) {
+                absenteeSendLog[row.sn] = { sentAt: j.sentAt };
+                if (statusCell) { statusCell.textContent = `Sent ${formatSent(j.sentAt)}`; statusCell.className = 'send-status-cell ok'; }
+            } else {
+                if (statusCell) { statusCell.textContent = j.error || 'Failed'; statusCell.className = 'send-status-cell err'; }
+            }
+        } catch (err) {
+            if (statusCell) { statusCell.textContent = err.message || 'Error'; statusCell.className = 'send-status-cell err'; }
+        }
+    }
+
+    async function sendAllAbsentees(button) {
+        const rows = computeAbsenteesClientSide();
+        if (!rows.length) { toast('No absentees to message.'); return; }
+        if (!absenteesSettings.password) { toast('Set WhatsApp password in Absentees Settings first.'); return; }
+        button.disabled = true;
+        button.textContent = `Sending 0 / ${rows.length}…`;
+        let sent = 0, failed = 0;
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            button.textContent = `Sending ${i + 1} / ${rows.length}…`;
+            const cell = panel.querySelector(`[data-absent-status="${CSS.escape(String(row.sn))}"]`);
+            await sendAbsentWhatsApp(row, cell);
+            if (cell && cell.classList.contains('ok')) sent++; else failed++;
+        }
+        button.disabled = false;
+        button.textContent = 'Send missing message to all';
+        toast(`${sent} sent, ${failed} failed or skipped.`);
+    }
+
+    function renderAbsentees() {
+        const clientAbsentees = computeAbsenteesClientSide();
+        const absentCount = clientAbsentees.length;
+        const totalCount = records.length;
+        const checkedInCount = attendanceRows.length;
+        const hasSettings = !!(absenteesSettings.password);
+
+        panel.innerHTML = `
+<div class="absentees-settings-bar">
+  <div>
+    <h2>Absentees</h2>
+    <p class="subheading">Participants who have not yet checked in. Updated on every scan.</p>
+  </div>
+  <button class="button" id="open-absent-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="15" height="15"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Settings</button>
+</div>
+<div class="absentees-overview">
+  <div>
+    <div class="big-number">${absentCount} <span style="color:#929c93;font-size:16px;font-weight:500">/ ${totalCount}</span></div>
+    <p>participants absent · ${checkedInCount} checked in${!hasSettings ? ' · <strong style="color:#a8412c">WhatsApp password not set — click Settings</strong>' : ''}</p>
+  </div>
+  <div class="progress" role="progressbar" aria-valuenow="${totalCount ? Math.round(checkedInCount / totalCount * 100) : 0}" aria-valuemin="0" aria-valuemax="100" style="background:#fad4cc">
+    <span style="width:${totalCount ? Math.min(100, Math.round(checkedInCount / totalCount * 100)) : 0}%;background:#a8412c"></span>
+  </div>
+</div>
+<div class="absentee-toolbar">
+  <input type="checkbox" id="select-all-absent" aria-label="Select all absentees" ${absentCount ? '' : 'disabled'}>
+  <label for="select-all-absent" style="font-size:12px;font-weight:600;cursor:pointer">Select all</label>
+  <button class="button primary" id="send-all-absent" ${absentCount && hasSettings ? '' : 'disabled'}>Send missing message to all</button>
+  <button class="button" id="send-selected-absent" ${absentCount && hasSettings ? '' : 'disabled'}>Send to selected</button>
+  <button class="button" id="export-absentees" ${absentCount ? '' : 'disabled'}>Export Absentees.xlsx</button>
+  <span style="margin-left:auto;color:var(--muted);font-size:11px">Source: <strong>${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span>
+</div>
+<div class="source-summary">
+  <span>${absentCount} absent · <span style="color:#287b58">${checkedInCount} checked in</span> · ${totalCount} total</span>
+  ${records.length === 0 ? '<span style="color:#a8412c;font-size:11px">Load a spreadsheet first to see absentees.</span>' : ''}
+</div>
+<div class="table-wrap">
+  <table>
+    <thead><tr>
+      <th><input type="checkbox" id="select-all-absent-th" aria-label="Select all" ${absentCount ? '' : 'disabled'}></th>
+      <th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th><th>Message status</th>
+    </tr></thead>
+    <tbody>${absentCount
+      ? clientAbsentees.map(row => {
+          const prevSent = absenteeSendLog[row.sn];
+          return `<tr>
+            <td><input type="checkbox" class="absent-select" value="${escapeHtml(row.sn)}" aria-label="Select ${escapeHtml(row.name)}"></td>
+            <td>${escapeHtml(row.sn)}</td>
+            <td>${escapeHtml(row.name)}</td>
+            <td>${escapeHtml(row.designation)}</td>
+            <td>${escapeHtml(row.institution)}</td>
+            <td>${escapeHtml(row.whatsapp)}</td>
+            <td data-absent-status="${escapeHtml(row.sn)}" class="send-status-cell${prevSent ? ' ok' : ''}">
+              ${prevSent ? `Sent ${formatSent(prevSent.sentAt)}` : '<button class="button" style="font-size:11px;min-height:28px;padding:0 8px" data-send-sn="' + escapeHtml(row.sn) + '">Send</button>'}
+            </td>
+          </tr>`;
+        }).join('')
+      : `<tr><td colspan="7" class="empty">${records.length ? 'All participants have checked in! 🎉' : 'Load a spreadsheet in the Spreadsheet tab to see absentees here.'}</td></tr>`
+    }</tbody>
+  </table>
+</div>`;
+
+        // Wire up events
+        document.querySelector('#open-absent-settings').addEventListener('click', openAbsenteesSettings);
+
+        const selectAllCb = document.querySelector('#select-all-absent');
+        const selectAllTh = document.querySelector('#select-all-absent-th');
+        const syncSelectAll = (checked) => {
+            panel.querySelectorAll('.absent-select').forEach(cb => { cb.checked = checked; });
+            if (selectAllCb) selectAllCb.checked = checked;
+            if (selectAllTh) selectAllTh.checked = checked;
+        };
+        selectAllCb?.addEventListener('change', e => syncSelectAll(e.target.checked));
+        selectAllTh?.addEventListener('change', e => syncSelectAll(e.target.checked));
+
+        document.querySelector('#send-all-absent')?.addEventListener('click', async (e) => {
+            await sendAllAbsentees(e.currentTarget);
+        });
+
+        document.querySelector('#send-selected-absent')?.addEventListener('click', async (btn) => {
+            const selected = [...panel.querySelectorAll('.absent-select:checked')].map(cb => cb.value);
+            if (!selected.length) { toast('Select at least one absentee.'); return; }
+            const button = document.querySelector('#send-selected-absent');
+            button.disabled = true;
+            const rows = computeAbsenteesClientSide().filter(r => selected.includes(String(r.sn)));
+            let sent = 0, failed = 0;
+            for (const row of rows) {
+                const cell = panel.querySelector(`[data-absent-status="${CSS.escape(String(row.sn))}"]`);
+                await sendAbsentWhatsApp(row, cell);
+                if (cell && cell.classList.contains('ok')) sent++; else failed++;
+            }
+            button.disabled = false;
+            toast(`${sent} sent, ${failed} failed or skipped.`);
+        });
+
+        document.querySelector('#export-absentees')?.addEventListener('click', () => {
+            exportAbsenteesExcel(computeAbsenteesClientSide());
+        });
+
+        // Individual send buttons inside table rows
+        panel.querySelectorAll('[data-send-sn]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const sn = btn.dataset.sendSn;
+                const row = computeAbsenteesClientSide().find(r => String(r.sn) === sn);
+                if (!row) return;
+                const cell = panel.querySelector(`[data-absent-status="${CSS.escape(sn)}"]`);
+                await sendAbsentWhatsApp(row, cell);
+            });
+        });
     }
 
     function render() {
@@ -1158,6 +1594,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         else if (activeTab === 'send-qr') renderSendQr();
         else if (activeTab === 'scan-qr') renderScan();
         else if (activeTab === 'attendance') renderAttendance();
+        else if (activeTab === 'absentees') renderAbsentees();
         else renderMusic();
     }
     document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
