@@ -5,7 +5,7 @@ Single-page PHP application for spreadsheet-based QR passes, check-in, spoken we
 ## Setup
 
 - Use PHP 8.0 or newer with cURL, `proc_open`, and the system `zip` command available.
-- Put the attendee `.xlsx`, `.xls`, or `.csv` spreadsheet in the same folder as `index.php`, or choose it from the Spreadsheet tab.
+- Put the attendee `.xlsx`, `.xls`, or `.csv` spreadsheet in the same folder as `index.php`, browse for it, or paste a public Google Sheet URL in the Spreadsheet tab.
 - `invitations.xlsx` is selected and loaded automatically when present. Scan QR is the first tab and opens by default.
 - The first row must contain `SN`, `Name`, `Designation`, `Institution`, and `Whatsapp` headers. Header matching is case-insensitive.
 - Put supported audio files (`mp3`, `wav`, `ogg`, `m4a`, `aac`, or `flac`) beside `index.php`. Start playback from the Music tab; the browser requires a user gesture before it plays audio.

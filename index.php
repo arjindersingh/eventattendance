@@ -21,7 +21,7 @@ foreach ($musicExtensions as $extension) {
     }
 }
 sort($musicFiles, SORT_NATURAL | SORT_FLAG_CASE);
-$defaultSpreadsheet = in_array('invitations.xlsx', $spreadsheetFiles, true) ? 'invitations.xlsx' : '';
+$defaultSpreadsheet = in_array('invitations.xlsx', $spreadsheetFiles, true) ? 'invitations.xlsx' : (in_array('Invitees.xlsx', $spreadsheetFiles, true) ? 'Invitees.xlsx' : '');
 $secureCookie = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== '' && $_SERVER['HTTPS'] !== 'off';
 session_set_cookie_params([
     'lifetime' => 0,
@@ -308,6 +308,115 @@ if (isset($_GET['action'])) {
             'qrFile' => $sn . '.jpg',
         ]);
     }
+    if ($action === 'google-sheet' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $input = json_decode((string) file_get_contents('php://input'), true);
+        $rawUrl = trim((string) ($input['url'] ?? ''));
+        if ($rawUrl === '') {
+            respondJson(['error' => 'Please enter a Google Sheet URL.'], 422);
+        }
+        if (!filter_var($rawUrl, FILTER_VALIDATE_URL)) {
+            respondJson(['error' => 'Enter a valid URL starting with https://.'], 422);
+        }
+        $parsed = parse_url($rawUrl);
+        $host = strtolower((string) ($parsed['host'] ?? ''));
+        if (!str_contains($host, 'google.com')) {
+            respondJson(['error' => 'URL must be a Google Sheets link (docs.google.com).'], 422);
+        }
+
+        $sheetId = '';
+        $pubId = '';
+        $gid = '';
+
+        if (preg_match('/[#?&]gid=([0-9]+)/', $rawUrl, $gidMatch)) {
+            $gid = $gidMatch[1];
+        }
+
+        if (preg_match('#/spreadsheets/d/e/([a-zA-Z0-9-_]+)#i', $rawUrl, $match)) {
+            $pubId = $match[1];
+            $exportUrl = "https://docs.google.com/spreadsheets/d/e/{$pubId}/pub?output=xlsx";
+        } elseif (preg_match('#/spreadsheets/d/([a-zA-Z0-9-_]+)#i', $rawUrl, $match)) {
+            $sheetId = $match[1];
+            $exportUrl = "https://docs.google.com/spreadsheets/d/{$sheetId}/export?format=xlsx";
+        } elseif (str_contains($rawUrl, '/export') || str_contains($rawUrl, '/pub')) {
+            $exportUrl = $rawUrl;
+            if (!str_contains($exportUrl, 'format=') && !str_contains($exportUrl, 'output=')) {
+                $separator = str_contains($exportUrl, '?') ? '&' : '?';
+                $exportUrl .= $separator . 'format=xlsx';
+            }
+        } else {
+            respondJson(['error' => 'Could not find a valid Google Spreadsheet ID in the provided URL.'], 422);
+        }
+
+        $curl = curl_init($exportUrl);
+        curl_setopt_array($curl, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 10,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT => 45,
+            CURLOPT_HEADER => true,
+            CURLOPT_USERAGENT => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        ]);
+        if (!getenv('BHSMS_CA_BUNDLE') && is_file(__DIR__ . '/data/cacert.pem')) {
+            putenv('BHSMS_CA_BUNDLE=' . __DIR__ . '/data/cacert.pem');
+        }
+        if (is_file(__DIR__ . '/data/cacert.pem')) {
+            curl_setopt($curl, CURLOPT_CAINFO, __DIR__ . '/data/cacert.pem');
+        }
+
+        $response = curl_exec($curl);
+        $curlError = curl_error($curl);
+        $httpCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        $headerSize = (int) curl_getinfo($curl, CURLINFO_HEADER_SIZE);
+        $effectiveUrl = (string) curl_getinfo($curl, CURLINFO_EFFECTIVE_URL);
+        curl_close($curl);
+
+        if ($response === false) {
+            respondJson(['error' => 'Could not connect to Google Sheets: ' . ($curlError ?: 'Connection failed.')], 502);
+        }
+
+        $headerText = substr((string) $response, 0, $headerSize);
+        $body = substr((string) $response, $headerSize);
+
+        if (str_contains($effectiveUrl, 'accounts.google.com') || str_contains($effectiveUrl, 'ServiceLogin') || str_contains($body, 'action="https://accounts.google.com')) {
+            respondJson(['error' => 'This Google Sheet is not publicly accessible. Please open the sheet, click Share, and set General access to "Anyone with the link" (Viewer).'], 403);
+        }
+
+        if ($httpCode === 404) {
+            respondJson(['error' => 'Google Sheet not found (404). Please verify the URL and spreadsheet ID.'], 404);
+        }
+
+        if ($httpCode < 200 || $httpCode >= 300) {
+            respondJson(['error' => "Google returned HTTP {$httpCode}. Ensure the sheet is public and shared."], 422);
+        }
+
+        if (strlen($body) === 0) {
+            respondJson(['error' => 'The downloaded Google Sheet is empty.'], 422);
+        }
+
+        if (str_starts_with(trim($body), '<!DOCTYPE html') || str_starts_with(trim($body), '<html')) {
+            respondJson(['error' => 'Google Sheets returned a web page instead of spreadsheet data. Make sure General access is set to "Anyone with the link".'], 422);
+        }
+
+        $sheetTitle = 'Google Sheet';
+        if (preg_match('/filename\*=UTF-8\'\'([^;\r\n]+)/i', $headerText, $fnMatch)) {
+            $sheetTitle = rawurldecode(trim($fnMatch[1], '"\' '));
+        } elseif (preg_match('/filename="?([^";\r\n]+)"?/i', $headerText, $fnMatch)) {
+            $sheetTitle = trim($fnMatch[1], '"\' ');
+        }
+
+        if (preg_match('/^(.+)\.(xlsx|csv|xls)$/i', $sheetTitle, $nameMatch)) {
+            $sheetTitle = $nameMatch[1] . ' (Google Sheet)';
+        } elseif ($sheetTitle === 'Google Sheet') {
+            $displayId = $sheetId ?: $pubId ?: 'Online';
+            $sheetTitle = 'Google Sheet (' . substr($displayId, 0, 8) . ')';
+        }
+
+        respondJson([
+            'name' => $sheetTitle,
+            'data' => base64_encode($body),
+        ]);
+    }
     respondJson(['error' => 'Unknown action.'], 404);
 }
 
@@ -348,7 +457,13 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         @media(max-width:760px){.topbar{padding:0 20px}main{padding:27px 19px 40px}.source-form{grid-template-columns:1fr 1fr}.source-form>.button{grid-column:1/-1}.music-layout{grid-template-columns:1fr}.camera-box{min-height:260px}}
         .camera-box{width:300px;height:300px;min-height:0;max-width:100%;margin:0 auto}.camera-box video{width:100%;height:100%;object-fit:cover}
         @media(max-width:540px){.topbar{height:60px}.top-right{gap:10px}.top-right .live-label{display:none}main{padding:23px 13px 32px}.event-heading{align-items:start;flex-direction:column;margin-bottom:19px}h1{font-size:23px}.tabs{width:100%;justify-content:flex-start}.tab{min-width:42px;padding:0 11px}.tab span{display:none}.tab.active span{display:inline}.panel{min-height:420px;padding:17px 12px}.panel-heading{flex-direction:column}.toolbar{width:100%}.source-form{grid-template-columns:1fr}.source-form>.button{grid-column:auto}.stats{gap:7px}.stat{padding:9px}.stat-label{font-size:10px}.stat-value{font-size:15px}.attendance-overview{padding:13px}.progress{width:30%}}
-        .field input[type=text],.field input[type=password]{width:100%;min-height:39px;padding:9px 10px;border:1px solid #dfe3dc;border-radius:6px;background:white;color:var(--ink);font-size:12px}
+        .sheet-source-form{grid-template-columns:minmax(180px,1fr) minmax(180px,1fr) minmax(260px,1.4fr) auto}
+        @media(max-width:960px){.sheet-source-form{grid-template-columns:1fr 1fr}.sheet-source-form .google-sheet-field{grid-column:1/-1}.sheet-source-form>.button{grid-column:1/-1}}
+        @media(max-width:540px){.sheet-source-form{grid-template-columns:1fr}.sheet-source-form .google-sheet-field,.sheet-source-form>.button{grid-column:auto}}
+        .worksheet-form{display:flex;align-items:end;gap:12px;padding:14px 16px;margin-bottom:17px;border:1px solid #d4e5d8;border-radius:7px;background:#f3f8f4}
+        .worksheet-form .field{flex:1}
+        @media(max-width:540px){.worksheet-form{flex-direction:column;align-items:stretch}}
+        .field input[type=text],.field input[type=password],.field input[type=url]{width:100%;min-height:39px;padding:9px 10px;border:1px solid #dfe3dc;border-radius:6px;background:white;color:var(--ink);font-size:12px}
         .sheet-error{grid-column:1/-1;margin:0;color:#a8412c;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
         .tab.active{background:#dff2e5;color:#1b5e42;box-shadow:inset 0 -2px #d56b42}
         .panel{border-top:3px solid #48a878}
@@ -403,6 +518,11 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     const audio = document.querySelector('#audio-player');
     let records = [];
     let sourceName = '';
+    let googleSheetUrl = '';
+    let currentSheetName = '';
+    let loadedWorkbook = null;
+    let loadedWorkbookName = '';
+    let availableSheets = [];
     let spreadsheetError = '';
     let activeTab = 'scan-qr';
     let attendanceRows = [];
@@ -419,12 +539,12 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     const iconInfo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';
     const iconUpload = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m-5 5 5-5 5 5M4 20h16"/></svg>';
     const toast = message => { const root = document.querySelector('#toast-root'); root.innerHTML = `<div class="toast">${escapeHtml(message)}</div>`; setTimeout(() => { root.innerHTML = ''; }, 2800); };
-    const saveCache = () => localStorage.setItem(storageKey, JSON.stringify({ records, sourceName }));
+    const saveCache = () => localStorage.setItem(storageKey, JSON.stringify({ records, sourceName, googleSheetUrl, currentSheetName, availableSheets, loadedWorkbookName }));
     const phoneNumber = value => String(value ?? '').replace(/\D/g, '');
 
     function renderSpreadsheet() {
-        const selectedSheet = serverSheets.includes(sourceName) ? sourceName : preferredSpreadsheet;
-        panel.innerHTML = `<div class="panel-heading"><div><h2>Choose the guest spreadsheet</h2><p class="subheading">The first row must contain SN, Name, Designation, Institution, and Whatsapp.</p></div></div><div class="source-form"><div class="field"><label for="server-sheet">Spreadsheet in this app folder</label><select id="server-sheet"><option value="">Choose a fileâ€¦</option>${serverSheets.map(name => `<option value="${escapeHtml(name)}" ${name === selectedSheet ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select><span class="field-hint">${preferredSpreadsheet ? `${escapeHtml(preferredSpreadsheet)} is the default when available.` : 'Select a .xlsx, .xls, or .csv file beside the PHP app.'}</span></div><div class="field"><label for="spreadsheet-input-visible">Browse for a spreadsheet</label><input id="spreadsheet-input-visible" type="file" accept=".xlsx,.xls,.csv"><span class="field-hint" id="file-name">No file selected</span></div><button class="button primary" id="load-sheet">Load spreadsheet</button></div><div class="source-form"><div class="field"><label for="whatsapp-username">WhatsApp API username</label><input id="whatsapp-username" type="text" autocomplete="username" value="${escapeHtml(apiUsername)}"></div><div class="field"><label for="whatsapp-password">WhatsApp API password</label><input id="whatsapp-password" type="password" autocomplete="new-password" placeholder="Enter API password"></div><button class="button" id="save-api-credentials">Save credentials</button></div><p class="field-hint" id="credentials-status">${apiConfigured ? 'Credentials are available for this server session.' : 'Credentials are not set for this session.'} Password is kept in the server session only.</p><div class="source-form"><div class="field"><label for="whatsapp-template">WhatsApp template name</label><input id="whatsapp-template" type="text" autocomplete="off" value="${escapeHtml(apiTemplate)}"></div><button class="button" id="save-template">Save template</button></div><div class="notice">${iconInfo}<span>Column headings are read from the first row. The spreadsheet stays on your device; this browser keeps a working snapshot for check-in.</span></div><div class="source-summary"><span>Loaded source: <strong id="source-name">${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span><span id="record-count">${records.length} records</span></div><div class="table-wrap"><table><thead><tr><th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th></tr></thead><tbody>${records.length ? records.slice(0, 100).map(row => `<tr><td>${escapeHtml(row.sn)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.designation)}</td><td>${escapeHtml(row.institution)}</td><td>${escapeHtml(row.whatsapp)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Choose a spreadsheet to load attendee records.</td></tr>'}</tbody></table></div>${records.length > 100 ? `<p class="field-hint">Showing the first 100 of ${records.length} records.</p>` : ''}`;
+        const selectedSheet = serverSheets.includes(sourceName) ? sourceName : '';
+        panel.innerHTML = `<div class="panel-heading"><div><h2>Choose the guest spreadsheet</h2><p class="subheading">Load attendees from any one source: folder spreadsheet, local file upload, or a Google Sheet link.</p></div></div><div class="source-form sheet-source-form"><div class="field"><label for="server-sheet">Spreadsheet in this app folder</label><select id="server-sheet"><option value="">Choose a file...</option>${serverSheets.map(name => `<option value="${escapeHtml(name)}" ${name === selectedSheet ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select><span class="field-hint">${preferredSpreadsheet ? `${escapeHtml(preferredSpreadsheet)} is available in the app folder.` : 'Select a .xlsx, .xls, or .csv file beside the PHP app.'}</span></div><div class="field"><label for="spreadsheet-input-visible">Browse for a spreadsheet</label><input id="spreadsheet-input-visible" type="file" accept=".xlsx,.xls,.csv"><span class="field-hint" id="file-name">No file selected</span></div><div class="field google-sheet-field"><label for="google-sheet-url">Google Sheet URL</label><input id="google-sheet-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/..." value="${escapeHtml(googleSheetUrl)}" autocomplete="off"><span class="field-hint">Public Google Sheet link with 'Anyone with the link' viewer access.</span></div><button class="button primary" id="load-sheet">Load spreadsheet</button></div>${availableSheets.length > 0 ? `<div class="worksheet-form" id="worksheet-form"><div class="field"><label for="worksheet-select">Worksheet (tab) from this workbook (${availableSheets.length} available)</label><select id="worksheet-select">${availableSheets.map(s => `<option value="${escapeHtml(s)}" ${s === currentSheetName ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select><span class="field-hint">Select which worksheet tab to load and view in the table below.</span></div><button class="button" id="switch-worksheet" type="button">Load worksheet</button></div>` : ''}<div class="source-form"><div class="field"><label for="whatsapp-username">WhatsApp API username</label><input id="whatsapp-username" type="text" autocomplete="username" value="${escapeHtml(apiUsername)}"></div><div class="field"><label for="whatsapp-password">WhatsApp API password</label><input id="whatsapp-password" type="password" autocomplete="new-password" placeholder="Enter API password"></div><button class="button" id="save-api-credentials">Save credentials</button></div><p class="field-hint" id="credentials-status">${apiConfigured ? 'Credentials are available for this server session.' : 'Credentials are not set for this session.'} Password is kept in the server session only.</p><div class="source-form"><div class="field"><label for="whatsapp-template">WhatsApp template name</label><input id="whatsapp-template" type="text" autocomplete="off" value="${escapeHtml(apiTemplate)}"></div><button class="button" id="save-template">Save template</button></div><div class="notice">${iconInfo}<span>Column headings are detected automatically (e.g. SN/Admission Code, Name/Child Name, Designation/Grade, Institution/Campus, Whatsapp/Mobile). The spreadsheet stays on your device.</span></div><div class="source-summary"><span>Loaded source: <strong id="source-name">${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span><span id="record-count">${records.length} records</span></div><div class="table-wrap"><table><thead><tr><th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th></tr></thead><tbody>${records.length ? records.slice(0, 100).map(row => `<tr><td>${escapeHtml(row.sn)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.designation)}</td><td>${escapeHtml(row.institution)}</td><td>${escapeHtml(row.whatsapp)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Choose a spreadsheet or paste a Google Sheet link to load attendee records.</td></tr>'}</tbody></table></div>${records.length > 100 ? `<p class="field-hint">Showing the first 100 of ${records.length} records.</p>` : ''}`;
         const loadButton = document.querySelector('#load-sheet');
         const errorMessage = document.createElement('p');
         errorMessage.id = 'sheet-error';
@@ -433,30 +553,136 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         errorMessage.textContent = spreadsheetError;
         loadButton.insertAdjacentElement('afterend', errorMessage);
         const fileInput = document.querySelector('#spreadsheet-input');
+        const serverSelect = document.querySelector('#server-sheet');
+        const googleInput = document.querySelector('#google-sheet-url');
+        const worksheetSelect = document.querySelector('#worksheet-select');
+        const switchWorksheetBtn = document.querySelector('#switch-worksheet');
+
+        if (worksheetSelect) {
+            worksheetSelect.addEventListener('change', () => switchWorksheet(worksheetSelect.value));
+        }
+        if (switchWorksheetBtn) {
+            switchWorksheetBtn.addEventListener('click', () => {
+                if (worksheetSelect) switchWorksheet(worksheetSelect.value);
+            });
+        }
+
         document.querySelector('#spreadsheet-input-visible').addEventListener('change', event => {
             const file = event.target.files[0];
             document.querySelector('#file-name').textContent = file ? file.name : 'No file selected';
             fileInput.files = event.target.files;
+            if (file) {
+                serverSelect.value = '';
+                googleInput.value = '';
+                availableSheets = [];
+                currentSheetName = '';
+                loadedWorkbook = null;
+                document.querySelector('#worksheet-form')?.remove();
+            }
         });
-        document.querySelector('#server-sheet').addEventListener('change', () => { fileInput.value = ''; document.querySelector('#file-name').textContent = 'No file selected'; });
-        document.querySelector('#load-sheet').addEventListener('click', loadSelectedSheet);
+        serverSelect.addEventListener('change', () => {
+            if (serverSelect.value) {
+                fileInput.value = '';
+                document.querySelector('#file-name').textContent = 'No file selected';
+                document.querySelector('#spreadsheet-input-visible').value = '';
+                googleInput.value = '';
+                availableSheets = [];
+                currentSheetName = '';
+                loadedWorkbook = null;
+                document.querySelector('#worksheet-form')?.remove();
+            }
+        });
+        googleInput.addEventListener('input', () => {
+            if (googleInput.value.trim()) {
+                serverSelect.value = '';
+                fileInput.value = '';
+                document.querySelector('#file-name').textContent = 'No file selected';
+                document.querySelector('#spreadsheet-input-visible').value = '';
+                availableSheets = [];
+                currentSheetName = '';
+                loadedWorkbook = null;
+                document.querySelector('#worksheet-form')?.remove();
+            }
+        });
+        googleInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                loadSelectedSheet();
+            }
+        });
+        loadButton.addEventListener('click', () => loadSelectedSheet());
         document.querySelector('#save-api-credentials').addEventListener('click', saveApiCredentials);
         document.querySelector('#save-template').addEventListener('click', saveTemplate);
         document.querySelector('#whatsapp-template').addEventListener('input', event => { const value = event.target.value.trim(); if (/^[A-Za-z0-9_]{1,100}$/.test(value)) apiTemplate = value; });
     }
 
-    async function loadSelectedSheet() {
-        const serverName = document.querySelector('#server-sheet').value;
-        const file = document.querySelector('#spreadsheet-input').files[0];
+    async function switchWorksheet(sheetName) {
+        if (!sheetName) return;
         showSpreadsheetError('');
-        if (!serverName && !file) { showSpreadsheetError('Choose a spreadsheet first.'); return; }
         try {
-            let data;
-            let name;
-            if (file) { data = await file.arrayBuffer(); name = file.name; }
-            else { name = serverName; const response = await fetch(`?sheet=${encodeURIComponent(serverName)}`); if (!response.ok) throw new Error('Could not read that file from the app folder.'); data = await response.arrayBuffer(); }
-            applySpreadsheet(data, name);
-        } catch (error) { showSpreadsheetError(error.message || 'Could not load this spreadsheet.'); }
+            if (loadedWorkbook && loadedWorkbook.Sheets[sheetName]) {
+                applyWorksheet(sheetName);
+                return;
+            }
+            await loadSelectedSheet(sheetName);
+        } catch (error) {
+            showSpreadsheetError(error.message || 'Could not switch to that worksheet.');
+        }
+    }
+
+    async function loadSelectedSheet(requestedSheetName = '') {
+        const googleUrl = (document.querySelector('#google-sheet-url')?.value || googleSheetUrl || '').trim();
+        const file = document.querySelector('#spreadsheet-input')?.files[0];
+        const serverName = document.querySelector('#server-sheet')?.value || '';
+        showSpreadsheetError('');
+        if (!googleUrl && !file && !serverName) {
+            showSpreadsheetError('Select a file from this app folder, browse for a file, or enter a Google Sheet URL.');
+            return;
+        }
+        const loadButton = document.querySelector('#load-sheet');
+        const originalText = loadButton ? loadButton.textContent : 'Load spreadsheet';
+        if (loadButton) {
+            loadButton.disabled = true;
+            loadButton.textContent = 'Loading…';
+        }
+        try {
+            if (googleUrl) {
+                googleSheetUrl = googleUrl;
+                const response = await fetch('?action=google-sheet', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: googleUrl })
+                });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || 'Could not fetch Google Sheet.');
+                }
+                const binaryString = atob(result.data);
+                const bytes = new Uint8Array(binaryString.length);
+                for (let i = 0; i < binaryString.length; i++) {
+                    bytes[i] = binaryString.charCodeAt(i);
+                }
+                const workbook = XLSX.read(bytes.buffer, { type: 'array', raw: false });
+                applyWorkbook(workbook, result.name || 'Google Sheet', requestedSheetName);
+            } else if (file) {
+                const data = await file.arrayBuffer();
+                const workbook = XLSX.read(data, { type: 'array', raw: false });
+                applyWorkbook(workbook, file.name, requestedSheetName);
+            } else if (serverName) {
+                const response = await fetch(`?sheet=${encodeURIComponent(serverName)}`);
+                if (!response.ok) throw new Error('Could not read that file from the app folder.');
+                const data = await response.arrayBuffer();
+                const workbook = XLSX.read(data, { type: 'array', raw: false });
+                applyWorkbook(workbook, serverName, requestedSheetName);
+            }
+        } catch (error) {
+            showSpreadsheetError(error.message || 'Could not load this spreadsheet.');
+        } finally {
+            if (loadButton) {
+                loadButton.disabled = false;
+                loadButton.textContent = originalText;
+            }
+        }
     }
 
     function showSpreadsheetError(message) {
@@ -468,33 +694,168 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         } else if (spreadsheetError) toast(spreadsheetError);
     }
 
-    function applySpreadsheet(data, name) {
-        const workbook = XLSX.read(data, { type: 'array', raw: false });
-        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-        const matrix = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
-        if (!matrix.length) throw new Error('The selected spreadsheet is empty.');
-        const headers = matrix[0].map(value => String(value).replace(/^\uFEFF/, '').trim().toLowerCase());
-        const indexes = Object.fromEntries(requiredHeaders.map(header => [header, headers.indexOf(header)]));
-        const missing = requiredHeaders.filter(header => indexes[header] < 0);
-        if (missing.length) throw new Error(`Missing column${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}.`);
-        const nextRecords = matrix.slice(1).filter(row => String(row[indexes.sn] ?? '').trim() !== '').map(row => ({
-            sn: String(row[indexes.sn]).trim(), name: String(row[indexes.name] ?? '').trim(),
-            designation: String(row[indexes.designation] ?? '').trim(), institution: String(row[indexes.institution] ?? '').trim(),
-            whatsapp: String(row[indexes.whatsapp] ?? '').trim()
-        }));
-        if (!nextRecords.length) throw new Error('No attendee rows with an SN value were found.');
-        records = nextRecords;
-        sourceName = name;
-        saveCache();
-        render();
-        toast(`${records.length} spreadsheet records loaded.`);
+    function findColumnIndex(headers, candidatePatterns) {
+        for (const pat of candidatePatterns) {
+            const idx = headers.findIndex(h => h === pat);
+            if (idx >= 0) return idx;
+        }
+        for (const pat of candidatePatterns) {
+            const idx = headers.findIndex(h => h.startsWith(pat));
+            if (idx >= 0) return idx;
+        }
+        for (const pat of candidatePatterns) {
+            const idx = headers.findIndex(h => h.includes(pat));
+            if (idx >= 0) return idx;
+        }
+        return -1;
     }
 
-    async function loadSpreadsheetFromFolder(name) {
+    function applyWorkbook(workbook, baseName, preferredSheetName = '') {
+        if (!workbook || !workbook.SheetNames || !workbook.SheetNames.length) {
+            throw new Error('This workbook contains no worksheets.');
+        }
+        loadedWorkbook = workbook;
+        loadedWorkbookName = baseName;
+        availableSheets = workbook.SheetNames;
+
+        let targetSheet = preferredSheetName;
+        if (!targetSheet || !availableSheets.includes(targetSheet)) {
+            // Pick preferred sheet or sheet with most rows
+            targetSheet = availableSheets[0];
+            let maxRows = 0;
+            for (const sName of availableSheets) {
+                const s = workbook.Sheets[sName];
+                if (!s) continue;
+                const m = XLSX.utils.sheet_to_json(s, { header: 1, defval: '' });
+                if (m.length > maxRows) {
+                    maxRows = m.length;
+                    targetSheet = sName;
+                }
+            }
+        }
+
+        applyWorksheet(targetSheet);
+    }
+
+    function applyWorksheet(sheetName) {
+        if (!loadedWorkbook) {
+            throw new Error('No workbook is currently loaded.');
+        }
+        if (!loadedWorkbook.Sheets[sheetName]) {
+            throw new Error(`Worksheet "${sheetName}" not found in this workbook.`);
+        }
+
+        currentSheetName = sheetName;
+        const sheet = loadedWorkbook.Sheets[sheetName];
+        const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+        if (!matrix.length) {
+            records = [];
+            sourceName = `${loadedWorkbookName} — ${sheetName}`;
+            saveCache();
+            render();
+            throw new Error(`Worksheet "${sheetName}" is empty.`);
+        }
+
+        let headerRowIndex = 0;
+        let snIndex = -1;
+        let nameIndex = -1;
+        let designationIndex = -1;
+        let institutionIndex = -1;
+        let whatsappIndex = -1;
+
+        const maxHeaderCheck = Math.min(5, matrix.length);
+        for (let r = 0; r < maxHeaderCheck; r++) {
+            const rowHeaders = (matrix[r] || []).map(val => String(val ?? '').replace(/^\uFEFF/, '').trim().toLowerCase());
+            const nIdx = findColumnIndex(rowHeaders, [
+                'name', 'full name', 'child name', 'student name', 'guest name', 'attendee name',
+                'name of the child', 'name of parent', 'name of the parent'
+            ]);
+            if (nIdx >= 0) {
+                headerRowIndex = r;
+                nameIndex = nIdx;
+                snIndex = findColumnIndex(rowHeaders, [
+                    'sn', 's.no', 's.no.', 'sr.no', 'sr.no.', 'serial no', 'serial number',
+                    'adm code', 'admission code', 'admission no', 'id', 'reg no', 'registration no', 'roll no'
+                ]);
+                designationIndex = findColumnIndex(rowHeaders, [
+                    'designation', 'grade/class', 'grade', 'class', 'role', 'title'
+                ]);
+                institutionIndex = findColumnIndex(rowHeaders, [
+                    'institution', 'campus', 'school', 'organization', 'branch', 'institute', 'college'
+                ]);
+                whatsappIndex = findColumnIndex(rowHeaders, [
+                    'whatsapp', 'mobile', 'phone', 'contact', 'email/whatsapp'
+                ]);
+                break;
+            }
+        }
+
+        if (nameIndex < 0) {
+            const rowHeaders = (matrix[0] || []).map(val => String(val ?? '').replace(/^\uFEFF/, '').trim().toLowerCase());
+            nameIndex = findColumnIndex(rowHeaders, ['name', 'child', 'guest', 'attendee', 'student']);
+            snIndex = findColumnIndex(rowHeaders, ['sn', 's.no', 'sr.no', 'serial', 'adm', 'admission', 'code', 'id']);
+            designationIndex = findColumnIndex(rowHeaders, ['designation', 'grade', 'class', 'role']);
+            institutionIndex = findColumnIndex(rowHeaders, ['institution', 'campus', 'school', 'organization']);
+            whatsappIndex = findColumnIndex(rowHeaders, ['whatsapp', 'mobile', 'phone', 'contact']);
+        }
+
+        if (nameIndex < 0) {
+            records = [];
+            sourceName = `${loadedWorkbookName} — ${sheetName}`;
+            saveCache();
+            render();
+            throw new Error(`Worksheet "${sheetName}" does not contain a recognizable Name column (e.g. Name, Child Name, Full Name).`);
+        }
+
+        const nextRecords = [];
+        let autoSn = 1;
+        for (let i = headerRowIndex + 1; i < matrix.length; i++) {
+            const row = matrix[i];
+            let name = nameIndex >= 0 ? String(row[nameIndex] ?? '').trim() : '';
+            if (!name) continue;
+
+            let sn = snIndex >= 0 ? String(row[snIndex] ?? '').trim() : '';
+            if (sn.endsWith('.0')) sn = sn.slice(0, -2);
+            if (!sn) {
+                sn = String(autoSn);
+            }
+            autoSn++;
+
+            let designation = designationIndex >= 0 ? String(row[designationIndex] ?? '').trim() : '';
+            let institution = institutionIndex >= 0 ? String(row[institutionIndex] ?? '').trim() : '';
+
+            let whatsapp = whatsappIndex >= 0 ? String(row[whatsappIndex] ?? '').trim() : '';
+            if (/^[0-9]+(\.[0-9]+)?e\+[0-9]+$/i.test(whatsapp)) {
+                whatsapp = String(Math.round(Number(whatsapp)));
+            }
+            whatsapp = whatsapp.replace(/\.0+$/, '').replace(/\D/g, '');
+
+            nextRecords.push({ sn, name, designation, institution, whatsapp });
+        }
+
+        if (!nextRecords.length) {
+            records = [];
+            sourceName = `${loadedWorkbookName} — ${sheetName}`;
+            saveCache();
+            render();
+            throw new Error(`Worksheet "${sheetName}" contains 0 attendee records.`);
+        }
+
+        records = nextRecords;
+        sourceName = `${loadedWorkbookName} — ${sheetName}`;
+        saveCache();
+        render();
+        toast(`${records.length} records loaded from "${sheetName}".`);
+    }
+
+    async function loadSpreadsheetFromFolder(name, preferredSheet = '') {
         try {
             const response = await fetch(`?sheet=${encodeURIComponent(name)}`);
             if (!response.ok) throw new Error(`Could not load ${name}.`);
-            applySpreadsheet(await response.arrayBuffer(), name);
+            const data = await response.arrayBuffer();
+            const workbook = XLSX.read(data, { type: 'array', raw: false });
+            applyWorkbook(workbook, name, preferredSheet || currentSheetName);
         } catch (error) { showSpreadsheetError(error.message || 'Could not load the default spreadsheet.'); }
     }
 
@@ -804,7 +1165,19 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         document.querySelectorAll('.tab').forEach(item => { const selected = item === tab; item.classList.toggle('active', selected); item.setAttribute('aria-selected', String(selected)); });
         render();
     }));
-    try { const saved = JSON.parse(localStorage.getItem(storageKey)); if (saved && Array.isArray(saved.records)) { records = saved.records; sourceName = saved.sourceName || ''; } } catch { localStorage.removeItem(storageKey); }
+    try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        if (saved && Array.isArray(saved.records)) {
+            records = saved.records;
+            sourceName = saved.sourceName || '';
+            googleSheetUrl = saved.googleSheetUrl || '';
+            currentSheetName = saved.currentSheetName || '';
+            availableSheets = Array.isArray(saved.availableSheets) ? saved.availableSheets : [];
+            loadedWorkbookName = saved.loadedWorkbookName || '';
+        }
+    } catch {
+        localStorage.removeItem(storageKey);
+    }
     render();
     refreshAttendance();
     if (!records.length && preferredSpreadsheet) loadSpreadsheetFromFolder(preferredSpreadsheet);
