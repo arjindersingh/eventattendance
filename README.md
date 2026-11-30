@@ -14,7 +14,7 @@ Single-page PHP application for spreadsheet-based QR passes, check-in, spoken we
 
 ## WhatsApp Delivery
 
-Enter the API username and password in the Spreadsheet tab. The password is saved in the PHP server session, not browser storage. Alternatively, configure credentials through the server environment. Never commit the API password.
+Enter the API username and password in the page-level settings pane. These credentials are shared by Invitation, Welcome, and Missing messages. The password is saved in the PHP server session, not browser storage. Alternatively, configure credentials through the server environment. Never commit the API password.
 
 ```sh
 export APP_PUBLIC_URL='https://your-domain.example/eventattendance'
@@ -23,6 +23,6 @@ export BHSMS_USER='your-bhashsms-username'
 export BHSMS_PASSWORD='your-bhashsms-password'
 ```
 
-`BHSMS_USER` defaults to `InnocentWTS`, `BHSMS_SENDER` defaults to `BUZWAP`, and `BHSMS_API_URL` defaults to the HTTPS BhashSMS endpoint. Override them through the server environment if your account uses different values. The configured public URL must allow BhashSMS to fetch `QR/<SN>.jpg`. The request uses the `conclavereminder` template and sends Name, Designation, and Institution as template parameters; ensure the provider template matches those fields.
+`BHSMS_USER` defaults to `InnocentWTS`, `BHSMS_SENDER` defaults to `BUZWAP`, and `BHSMS_API_URL` defaults to the HTTPS BhashSMS endpoint. Override them through the server environment if your account uses different values. The configured public URL must allow BhashSMS to fetch `QR/<SN>.jpg`. The Send QR gear saves the Invitation template (defaults to `education_conclave_qr_pass`); the Scan QR gear separately saves the Welcome template and controls whether a welcome is sent after a new successful check-in; the Absentees gear saves the Missing template. All three messages use the same WhatsApp username and password saved in page-level settings, but use their own template names. Each template uses Name, Designation, and Institution as parameters; ensure the provider templates match those fields. `BHSMS_WELCOME_TEMPLATE` can optionally prefill the Welcome template name.
 
 Attendance scans are kept in `data/attendance.json` and written to `Attendance.xlsx`; repeat scans of the same SN do not add duplicate rows. Speech announcements use the browser's built-in speech synthesis and pause/resume currently playing music.

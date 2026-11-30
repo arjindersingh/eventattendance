@@ -195,6 +195,88 @@ if (isset($_GET['action'])) {
         session_write_close();
         respondJson(['saved' => true, 'template' => $template]);
     }
+    if ($action === 'welcome-settings' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        respondJson([
+            'enabled' => (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? false),
+            'template' => (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: '')),
+        ]);
+    }
+    if ($action === 'welcome-settings' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $input = json_decode((string) file_get_contents('php://input'), true);
+        $enabled = ($input['enabled'] ?? false) === true;
+        $template = trim((string) ($input['template'] ?? ''));
+        if ($enabled && !preg_match('/^[A-Za-z0-9_]{1,100}$/', $template)) {
+            respondJson(['error' => 'Enter a template name using only letters, numbers, and underscores.'], 422);
+        }
+        if ($template !== '' && !preg_match('/^[A-Za-z0-9_]{1,100}$/', $template)) {
+            respondJson(['error' => 'Template name may contain only letters, numbers, and underscores.'], 422);
+        }
+        $_SESSION['welcome_whatsapp_enabled'] = $enabled;
+        $_SESSION['welcome_whatsapp_template'] = $template;
+        session_write_close();
+        respondJson(['saved' => true, 'enabled' => $enabled, 'template' => $template]);
+    }
+    if ($action === 'send-welcome' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $enabled = (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? false);
+        if (!$enabled) {
+            respondJson(['sent' => false, 'enabled' => false, 'error' => 'Welcome WhatsApp messages are turned off.']);
+        }
+        $input = json_decode((string) file_get_contents('php://input'), true);
+        $row = is_array($input['record'] ?? null) ? $input['record'] : [];
+        $phone = preg_replace('/\D+/', '', (string) ($row['whatsapp'] ?? ''));
+        if (strlen($phone) > 10 && str_starts_with($phone, '91')) {
+            $phone = substr($phone, 2);
+        }
+        $template = (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: ''));
+        $password = (string) ($_SESSION['bhsms_password'] ?? (getenv('BHSMS_PASSWORD') ?: ''));
+        if ($template === '' || !preg_match('/^[A-Za-z0-9_]{1,100}$/', $template)) {
+            respondJson(['sent' => false, 'enabled' => true, 'error' => 'Set a valid Welcome WhatsApp template in Scan QR settings.']);
+        }
+        if ($password === '' || $phone === '') {
+            $missing = [];
+            if ($password === '') {
+                $missing[] = 'WhatsApp API password';
+            }
+            if ($phone === '') {
+                $missing[] = 'attendee WhatsApp number';
+            }
+            respondJson(['sent' => false, 'enabled' => true, 'error' => 'Missing: ' . implode('; ', $missing) . '.']);
+        }
+        if (!getenv('BHSMS_CA_BUNDLE') && is_file(__DIR__ . '/data/cacert.pem')) {
+            putenv('BHSMS_CA_BUNDLE=' . __DIR__ . '/data/cacert.pem');
+        }
+        $parameters = [
+            'user' => (string) ($_SESSION['bhsms_user'] ?? (getenv('BHSMS_USER') ?: 'InnocentWTS')),
+            'pass' => $password,
+            'sender' => getenv('BHSMS_SENDER') ?: 'BUZWAP',
+            'phone' => $phone,
+            'text' => $template,
+            'priority' => 'wa',
+            'stype' => 'normal',
+            'Params' => implode(',', array_map(
+                static fn(string $key): string => str_replace(',', ' ', (string) ($row[$key] ?? '')),
+                ['name', 'designation', 'institution']
+            )),
+        ];
+        session_write_close();
+        $apiUrl = getenv('BHSMS_API_URL') ?: 'http://bhashsms.com/api/sendmsg.php';
+        $curl = curl_init($apiUrl . '?' . http_build_query($parameters, '', '&', PHP_QUERY_RFC3986));
+        curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_TIMEOUT => 30]);
+        if (getenv('BHSMS_CA_BUNDLE')) {
+            curl_setopt($curl, CURLOPT_CAINFO, (string) getenv('BHSMS_CA_BUNDLE'));
+        }
+        $response = curl_exec($curl);
+        $curlError = curl_error($curl);
+        $httpStatus = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        curl_close($curl);
+        $sent = $response !== false && $httpStatus >= 200 && $httpStatus < 300 && !preg_match('/\b(error|failed|invalid|denied)\b/i', (string) $response);
+        respondJson([
+            'sent' => $sent,
+            'enabled' => true,
+            'error' => $sent ? '' : ($curlError ?: trim((string) $response) ?: 'Provider returned HTTP ' . $httpStatus),
+            'providerResponse' => substr(trim((string) $response), 0, 300),
+        ]);
+    }
     if ($action === 'credentials' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         $username = (string) ($_SESSION['bhsms_user'] ?? (getenv('BHSMS_USER') ?: 'InnocentWTS'));
         $configured = !empty($_SESSION['bhsms_password']) || (bool) (getenv('BHSMS_PASSWORD') ?: '');
@@ -313,8 +395,11 @@ if (isset($_GET['action'])) {
             $phone = substr($phone, 2);
         }
         $password = (string) ($_SESSION['bhsms_password'] ?? (getenv('BHSMS_PASSWORD') ?: ''));
-        $template = preg_match('/^[A-Za-z0-9_]{1,100}$/', (string) ($input['template'] ?? '')) ? (string) $input['template'] : (string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: 'education_conclave_qr_pass'));
+        $template = preg_match('/^[A-Za-z0-9_]{1,100}$/', (string) ($input['template'] ?? '')) ? (string) $input['template'] : '';
         $missing = [];
+        if ($template === '') {
+            $missing[] = 'Missing WhatsApp template name';
+        }
         if ($password === '') {
             $missing[] = 'WhatsApp API password';
         }
@@ -390,7 +475,7 @@ if (isset($_GET['action'])) {
         $publicUrl = rtrim((string) ($_SESSION['app_public_url'] ?? (getenv('APP_PUBLIC_URL') ?: '')), '/');
         $missing = [];
         if ($password === '') {
-            $missing[] = 'WhatsApp API password (save it in the Spreadsheet tab)';
+            $missing[] = 'WhatsApp API password (save it in page settings)';
         }
         if ($publicUrl === '') {
             $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
@@ -640,12 +725,12 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         .send-qr-table thead .whatsapp-column{background:#287b67}
         .send-qr-table{min-width:860px}.send-qr-table .whatsapp-column{position:sticky;right:0;z-index:1;background:white;box-shadow:-5px 0 8px -8px #17221d80}.send-qr-table thead .whatsapp-column{z-index:2;background:#f8f9f6}
         /* Absentees tab */
-        .absentees-settings-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.absentees-overview{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 18px;margin-bottom:16px;border-radius:7px;background:#fdf2f0}.absentees-overview .big-number{font:700 27px Manrope,sans-serif;color:#a8412c}.absentees-overview p{margin:3px 0 0;color:#8d5950;font-size:11px}.absentee-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.absentees-settings-modal{display:none;position:fixed;inset:0;z-index:20;background:#17221d55;align-items:center;justify-content:center}.absentees-settings-modal.open{display:flex}.settings-card{width:min(440px,94vw);padding:24px;border-radius:10px;background:white;box-shadow:0 12px 44px #17221d28}.settings-card h3{margin:0 0 16px;font:700 15px Manrope,sans-serif}.settings-card .field{margin-bottom:12px}.settings-card-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}.send-status-cell{font-size:11px;color:var(--muted)}.send-status-cell.ok{color:#287b58}.send-status-cell.err{color:#a8412c}
+        .absentees-settings-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.absentees-overview{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 18px;margin-bottom:16px;border-radius:7px;background:#fdf2f0}.absentees-overview .big-number{font:700 27px Manrope,sans-serif;color:#a8412c}.absentees-overview p{margin:3px 0 0;color:#8d5950;font-size:11px}.absentee-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.absentees-settings-modal{display:none;position:fixed;inset:0;z-index:20;background:#17221d55;align-items:center;justify-content:center}.absentees-settings-modal.open{display:flex}.settings-card{width:min(440px,94vw);padding:24px;border-radius:10px;background:white;box-shadow:0 12px 44px #17221d28}.settings-card h3{margin:0 0 16px;font:700 15px Manrope,sans-serif}.settings-card .field{margin-bottom:12px}.settings-card-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}.settings-toggle{display:flex;align-items:center;gap:10px;color:#59635c;font-size:12px;font-weight:600}.settings-toggle input{width:17px;height:17px;accent-color:var(--green)}.send-status-cell{font-size:11px;color:var(--muted)}.send-status-cell.ok{color:#287b58}.send-status-cell.err{color:#a8412c}
     </style>
 </head>
 <body>
 <div class="shell">
-    <header class="topbar"><a class="brand" href="#" aria-label="Event desk home"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.8 7.5 4.4 7.5-4.4M12 12.2V21"/></svg></span><span class="brand-name">Gather / desk</span></a><div class="top-right"><span class="live-label"><i class="live-dot"></i>Event workspace</span><span class="avatar" aria-label="Organizer">AS</span></div></header>
+    <header class="topbar"><a class="brand" href="#" aria-label="Event desk home"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.8 7.5 4.4 7.5-4.4M12 12.2V21"/></svg></span><span class="brand-name">Gather / desk</span></a><div class="top-right"><span class="live-label"><i class="live-dot"></i>Event workspace</span><button class="button" id="open-universal-settings" type="button" aria-label="WhatsApp account settings" title="WhatsApp account settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="17" height="17"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l-.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button><span class="avatar" aria-label="Organizer">AS</span></div></header>
     <main>
         <section class="event-heading"><div><p class="eyebrow">EVENT OPERATIONS</p><h1>Attendance desk</h1><div class="event-meta">Spreadsheet-powered guest management</div></div><div class="date-chip">EVENT CHECK-IN</div></section>
         <nav class="tabs" role="tablist" aria-label="Event tools">
@@ -662,16 +747,53 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
 <input class="visually-hidden" id="spreadsheet-input" type="file" accept=".xlsx,.xls,.csv">
 <input class="visually-hidden" id="music-input" type="file" accept="audio/*" multiple>
 <div id="toast-root" aria-live="polite"></div><audio id="audio-player"></audio>
+<div class="absentees-settings-modal" id="universal-settings-modal" role="dialog" aria-modal="true" aria-label="WhatsApp account settings">
+  <div class="settings-card">
+    <h3>WhatsApp Account Settings</h3>
+    <div class="field"><label for="whatsapp-username">WhatsApp API username</label><input id="whatsapp-username" type="text" autocomplete="username" value="<?= htmlspecialchars((string) ($_SESSION['bhsms_user'] ?? (getenv('BHSMS_USER') ?: 'InnocentWTS')), ENT_QUOTES, 'UTF-8') ?>"></div>
+    <div class="field"><label for="whatsapp-password">WhatsApp API password</label><input id="whatsapp-password" type="password" autocomplete="new-password" placeholder="Enter API password"></div>
+    <p class="field-hint">These credentials are shared by Invitation, Welcome, and Missing messages. The password is kept in the PHP session.</p>
+    <p class="field-hint" id="credentials-status"><?= (!empty($_SESSION['bhsms_password']) || (bool) (getenv('BHSMS_PASSWORD') ?: '')) ? 'Credentials are available for this server session.' : 'Credentials are not set for this session.' ?></p>
+    <div class="settings-card-actions">
+      <button class="button" id="universal-settings-cancel">Cancel</button>
+      <button class="button primary" id="save-api-credentials">Save credentials</button>
+    </div>
+  </div>
+</div>
 <div class="absentees-settings-modal" id="absentees-settings-modal" role="dialog" aria-modal="true" aria-label="Absentees WhatsApp settings">
   <div class="settings-card">
-    <h3>Absentees WhatsApp Settings</h3>
-    <div class="field"><label for="absent-wa-username">WhatsApp API username</label><input id="absent-wa-username" type="text" autocomplete="username"></div>
-    <div class="field"><label for="absent-wa-password">WhatsApp API password</label><input id="absent-wa-password" type="password" autocomplete="new-password" placeholder="Enter API password"></div>
-    <div class="field"><label for="absent-wa-template">WhatsApp template name</label><input id="absent-wa-template" type="text" autocomplete="off"></div>
+    <h3>Missing Message Settings</h3>
+    <div class="field"><label for="absent-wa-template">Missing WhatsApp template name</label><input id="absent-wa-template" type="text" autocomplete="off"></div>
+    <p class="field-hint">Uses the WhatsApp username and password saved in page settings.</p>
     <p class="field-hint" id="absent-settings-status"></p>
     <div class="settings-card-actions">
       <button class="button" id="absent-settings-cancel">Cancel</button>
       <button class="button primary" id="absent-settings-save">Save settings</button>
+    </div>
+  </div>
+</div>
+<div class="absentees-settings-modal" id="welcome-settings-modal" role="dialog" aria-modal="true" aria-label="Welcome WhatsApp settings">
+  <div class="settings-card">
+    <h3>Welcome WhatsApp Settings</h3>
+    <label class="settings-toggle" for="welcome-wa-enabled"><input id="welcome-wa-enabled" type="checkbox"> Send a WhatsApp welcome after check-in</label>
+    <div class="field" style="margin-top:16px"><label for="welcome-wa-template">Welcome WhatsApp template name</label><input id="welcome-wa-template" type="text" autocomplete="off"></div>
+    <p class="field-hint">Used only for welcomes after a successful check-in. Parameters: Name, Designation, and Institution.</p>
+    <p class="field-hint" id="welcome-settings-status"></p>
+    <div class="settings-card-actions">
+      <button class="button" id="welcome-settings-cancel">Cancel</button>
+      <button class="button primary" id="welcome-settings-save">Save settings</button>
+    </div>
+  </div>
+</div>
+<div class="absentees-settings-modal" id="invitation-settings-modal" role="dialog" aria-modal="true" aria-label="Invitation WhatsApp settings">
+  <div class="settings-card">
+    <h3>Invitation WhatsApp Settings</h3>
+    <div class="field"><label for="invitation-wa-template">WhatsApp template name</label><input id="invitation-wa-template" type="text" autocomplete="off" placeholder="education_conclave_qr_pass"></div>
+    <p class="field-hint">Used only for QR pass invitations. Parameters: Name, Designation, and Institution.</p>
+    <p class="field-hint" id="invitation-settings-status"></p>
+    <div class="settings-card-actions">
+      <button class="button" id="invitation-settings-cancel">Cancel</button>
+      <button class="button primary" id="invitation-settings-save">Save template</button>
     </div>
   </div>
 </div>
@@ -683,6 +805,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     let apiUsername = <?= json_encode((string) ($_SESSION['bhsms_user'] ?? (getenv('BHSMS_USER') ?: 'InnocentWTS')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     let apiConfigured = <?= (!empty($_SESSION['bhsms_password']) || (bool) (getenv('BHSMS_PASSWORD') ?: '')) ? 'true' : 'false' ?>;
     let apiTemplate = <?= json_encode((string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: 'education_conclave_qr_pass')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
+    let welcomeWhatsAppEnabled = <?= !empty($_SESSION['welcome_whatsapp_enabled']) ? 'true' : 'false' ?>;
+    let welcomeWhatsAppTemplate = <?= json_encode((string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: '')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     const requiredHeaders = ['sn', 'name', 'designation', 'institution', 'whatsapp'];
     const storageKey = 'gather-attendance-sheet-v1';
     const panel = document.querySelector('#panel');
@@ -709,13 +833,14 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
     const iconInfo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';
     const iconUpload = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m-5 5 5-5 5 5M4 20h16"/></svg>';
+    const iconSettings = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="17" height="17"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
     const toast = message => { const root = document.querySelector('#toast-root'); root.innerHTML = `<div class="toast">${escapeHtml(message)}</div>`; setTimeout(() => { root.innerHTML = ''; }, 2800); };
     const saveCache = () => localStorage.setItem(storageKey, JSON.stringify({ records, sourceName, googleSheetUrl, currentSheetName, availableSheets, loadedWorkbookName }));
     const phoneNumber = value => String(value ?? '').replace(/\D/g, '');
 
     function renderSpreadsheet() {
         const selectedSheet = serverSheets.includes(sourceName) ? sourceName : '';
-        panel.innerHTML = `<div class="panel-heading"><div><h2>Choose the guest spreadsheet</h2><p class="subheading">Load attendees from any one source: folder spreadsheet, local file upload, or a Google Sheet link.</p></div></div><div class="source-form sheet-source-form"><div class="field"><label for="server-sheet">Spreadsheet in this app folder</label><select id="server-sheet"><option value="">Choose a file...</option>${serverSheets.map(name => `<option value="${escapeHtml(name)}" ${name === selectedSheet ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select><span class="field-hint">${preferredSpreadsheet ? `${escapeHtml(preferredSpreadsheet)} is available in the app folder.` : 'Select a .xlsx, .xls, or .csv file beside the PHP app.'}</span></div><div class="field"><label for="spreadsheet-input-visible">Browse for a spreadsheet</label><input id="spreadsheet-input-visible" type="file" accept=".xlsx,.xls,.csv"><span class="field-hint" id="file-name">No file selected</span></div><div class="field google-sheet-field"><label for="google-sheet-url">Google Sheet URL</label><input id="google-sheet-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/..." value="${escapeHtml(googleSheetUrl)}" autocomplete="off"><span class="field-hint">Public Google Sheet link with 'Anyone with the link' viewer access.</span></div><button class="button primary" id="load-sheet">Load spreadsheet</button></div>${availableSheets.length > 0 ? `<div class="worksheet-form" id="worksheet-form"><div class="field"><label for="worksheet-select">Worksheet (tab) from this workbook (${availableSheets.length} available)</label><select id="worksheet-select">${availableSheets.map(s => `<option value="${escapeHtml(s)}" ${s === currentSheetName ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select><span class="field-hint">Select which worksheet tab to load and view in the table below.</span></div><button class="button" id="switch-worksheet" type="button">Load worksheet</button></div>` : ''}<div class="source-form"><div class="field"><label for="whatsapp-username">WhatsApp API username</label><input id="whatsapp-username" type="text" autocomplete="username" value="${escapeHtml(apiUsername)}"></div><div class="field"><label for="whatsapp-password">WhatsApp API password</label><input id="whatsapp-password" type="password" autocomplete="new-password" placeholder="Enter API password"></div><button class="button" id="save-api-credentials">Save credentials</button></div><p class="field-hint" id="credentials-status">${apiConfigured ? 'Credentials are available for this server session.' : 'Credentials are not set for this session.'} Password is kept in the server session only.</p><div class="source-form"><div class="field"><label for="whatsapp-template">WhatsApp template name</label><input id="whatsapp-template" type="text" autocomplete="off" value="${escapeHtml(apiTemplate)}"></div><button class="button" id="save-template">Save template</button></div><div class="notice">${iconInfo}<span>Column headings are detected automatically (e.g. SN/Admission Code, Name/Child Name, Designation/Grade, Institution/Campus, Whatsapp/Mobile). The spreadsheet stays on your device.</span></div><div class="source-summary"><span>Loaded source: <strong id="source-name">${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span><span id="record-count">${records.length} records</span></div><div class="table-wrap"><table><thead><tr><th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th></tr></thead><tbody>${records.length ? records.slice(0, 100).map(row => `<tr><td>${escapeHtml(row.sn)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.designation)}</td><td>${escapeHtml(row.institution)}</td><td>${escapeHtml(row.whatsapp)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Choose a spreadsheet or paste a Google Sheet link to load attendee records.</td></tr>'}</tbody></table></div>${records.length > 100 ? `<p class="field-hint">Showing the first 100 of ${records.length} records.</p>` : ''}`;
+        panel.innerHTML = `<div class="panel-heading"><div><h2>Choose the guest spreadsheet</h2><p class="subheading">Load attendees from any one source: folder spreadsheet, local file upload, or a Google Sheet link.</p></div></div><div class="source-form sheet-source-form"><div class="field"><label for="server-sheet">Spreadsheet in this app folder</label><select id="server-sheet"><option value="">Choose a file...</option>${serverSheets.map(name => `<option value="${escapeHtml(name)}" ${name === selectedSheet ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select><span class="field-hint">${preferredSpreadsheet ? `${escapeHtml(preferredSpreadsheet)} is available in the app folder.` : 'Select a .xlsx, .xls, or .csv file beside the PHP app.'}</span></div><div class="field"><label for="spreadsheet-input-visible">Browse for a spreadsheet</label><input id="spreadsheet-input-visible" type="file" accept=".xlsx,.xls,.csv"><span class="field-hint" id="file-name">No file selected</span></div><div class="field google-sheet-field"><label for="google-sheet-url">Google Sheet URL</label><input id="google-sheet-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/..." value="${escapeHtml(googleSheetUrl)}" autocomplete="off"><span class="field-hint">Public Google Sheet link with 'Anyone with the link' viewer access.</span></div><button class="button primary" id="load-sheet">Load spreadsheet</button></div>${availableSheets.length > 0 ? `<div class="worksheet-form" id="worksheet-form"><div class="field"><label for="worksheet-select">Worksheet (tab) from this workbook (${availableSheets.length} available)</label><select id="worksheet-select">${availableSheets.map(s => `<option value="${escapeHtml(s)}" ${s === currentSheetName ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select><span class="field-hint">Select which worksheet tab to load and view in the table below.</span></div><button class="button" id="switch-worksheet" type="button">Load worksheet</button></div>` : ''}<div class="notice">${iconInfo}<span>Column headings are detected automatically (e.g. SN/Admission Code, Name/Child Name, Designation/Grade, Institution/Campus, Whatsapp/Mobile). The spreadsheet stays on your device.</span></div><div class="source-summary"><span>Loaded source: <strong id="source-name">${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span><span id="record-count">${records.length} records</span></div><div class="table-wrap"><table><thead><tr><th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th></tr></thead><tbody>${records.length ? records.slice(0, 100).map(row => `<tr><td>${escapeHtml(row.sn)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.designation)}</td><td>${escapeHtml(row.institution)}</td><td>${escapeHtml(row.whatsapp)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Choose a spreadsheet or paste a Google Sheet link to load attendee records.</td></tr>'}</tbody></table></div>${records.length > 100 ? `<p class="field-hint">Showing the first 100 of ${records.length} records.</p>` : ''}`;
         const loadButton = document.querySelector('#load-sheet');
         const errorMessage = document.createElement('p');
         errorMessage.id = 'sheet-error';
@@ -782,9 +907,6 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             }
         });
         loadButton.addEventListener('click', () => loadSelectedSheet());
-        document.querySelector('#save-api-credentials').addEventListener('click', saveApiCredentials);
-        document.querySelector('#save-template').addEventListener('click', saveTemplate);
-        document.querySelector('#whatsapp-template').addEventListener('input', event => { const value = event.target.value.trim(); if (/^[A-Za-z0-9_]{1,100}$/.test(value)) apiTemplate = value; });
     }
 
     async function switchWorksheet(sheetName) {
@@ -1032,25 +1154,25 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         } catch (error) { showSpreadsheetError(error.message || 'Could not load the default spreadsheet.'); }
     }
 
-    async function saveTemplate() {
-        const input = document.querySelector('#whatsapp-template');
-        const button = document.querySelector('#save-template');
-        const template = input.value.trim();
-        if (!/^[A-Za-z0-9_]{1,100}$/.test(template)) { toast('Template name may contain only letters, numbers, and underscores.'); return; }
-        button.disabled = true;
-        try {
-            const response = await fetch('?action=template', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ template })
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || 'Could not save the template.');
-            apiTemplate = result.template;
-            toast('WhatsApp template saved.');
-        } catch (error) { toast(error.message || 'Could not save the template.'); }
-        finally { button.disabled = false; }
+    function openUniversalSettings() {
+        document.querySelector('#whatsapp-username').value = apiUsername;
+        document.querySelector('#whatsapp-password').value = '';
+        document.querySelector('#credentials-status').textContent = apiConfigured
+            ? 'Credentials are available for this server session.'
+            : 'Credentials are not set for this session.';
+        document.querySelector('#universal-settings-modal').classList.add('open');
+        document.querySelector('#whatsapp-username').focus();
     }
+
+    function closeUniversalSettings() {
+        document.querySelector('#universal-settings-modal').classList.remove('open');
+    }
+
+    document.querySelector('#open-universal-settings').addEventListener('click', openUniversalSettings);
+    document.querySelector('#universal-settings-cancel').addEventListener('click', closeUniversalSettings);
+    document.querySelector('#universal-settings-modal').addEventListener('click', event => {
+        if (event.target === event.currentTarget) closeUniversalSettings();
+    });
 
     async function saveApiCredentials() {
         const usernameInput = document.querySelector('#whatsapp-username');
@@ -1072,13 +1194,20 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             apiConfigured = true;
             passwordInput.value = '';
             status.textContent = 'Credentials saved to the server session.';
+            closeUniversalSettings();
             toast('WhatsApp API credentials saved.');
         } catch (error) { status.textContent = error.message || 'Could not save credentials.'; }
         finally { button.disabled = false; }
     }
+    document.querySelector('#save-api-credentials').addEventListener('click', saveApiCredentials);
 
     function renderSendQr() {
-        panel.innerHTML = `<div class="panel-heading"><div><h2>Create and send QR passes</h2><p class="subheading">Select rows to create an SN QR, save it in QR/, and send it to the attendee's WhatsApp.</p></div><button class="button primary" id="create-qr" ${records.length ? '' : 'disabled'}>Create and Send QR</button></div><div class="source-summary"><span>Source: <strong>${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span><span>${records.length} records</span></div><div class="table-wrap"><table><thead><tr><th><input id="select-all" type="checkbox" aria-label="Select all rows" ${records.length ? '' : 'disabled'}></th><th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th><th>Send status</th></tr></thead><tbody>${records.length ? records.map((row, index) => `<tr><td><input type="checkbox" class="row-select" value="${index}" aria-label="Select ${escapeHtml(row.name || row.sn)}"></td><td>${escapeHtml(row.sn)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.designation)}</td><td>${escapeHtml(row.institution)}</td><td>${escapeHtml(row.whatsapp)}</td><td data-delivery-status="${index}">${escapeHtml(sentLabel(row.sn))}</td></tr>`).join('') : '<tr><td colspan="7" class="empty">Load a spreadsheet in the Spreadsheet tab to see records here.</td></tr>'}</tbody></table></div>`;
+        panel.innerHTML = `<div class="panel-heading"><div><h2>Create and send QR passes</h2><p class="subheading">Select rows to create an SN QR, save it in QR/, and send it to the attendee's WhatsApp.</p></div><div class="toolbar"><button class="button" id="open-welcome-settings" aria-label="WhatsApp settings" title="WhatsApp settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="17" height="17"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 1 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button><button class="button primary" id="create-qr" ${records.length ? '' : 'disabled'}>Create and Send QR</button></div></div><div class="source-summary"><span>Source: <strong>${escapeHtml(sourceName || 'No spreadsheet loaded')}</strong></span><span>${records.length} records</span></div><div class="table-wrap"><table><thead><tr><th><input id="select-all" type="checkbox" aria-label="Select all rows" ${records.length ? '' : 'disabled'}></th><th>SN</th><th>Name</th><th>Designation</th><th>Institution</th><th>Whatsapp</th><th>Send status</th></tr></thead><tbody>${records.length ? records.map((row, index) => `<tr><td><input type="checkbox" class="row-select" value="${index}" aria-label="Select ${escapeHtml(row.name || row.sn)}"></td><td>${escapeHtml(row.sn)}</td><td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.designation)}</td><td>${escapeHtml(row.institution)}</td><td>${escapeHtml(row.whatsapp)}</td><td data-delivery-status="${index}">${escapeHtml(sentLabel(row.sn))}</td></tr>`).join('') : '<tr><td colspan="7" class="empty">Load a spreadsheet in the Spreadsheet tab to see records here.</td></tr>'}</tbody></table></div>`;
+        const settingsButton = document.querySelector('#open-welcome-settings');
+        settingsButton.id = 'open-invitation-settings';
+        settingsButton.setAttribute('aria-label', 'Invitation settings');
+        settingsButton.title = 'Invitation settings';
+        settingsButton.addEventListener('click', openInvitationSettings);
         const sendTable = panel.querySelector('.table-wrap table');
         sendTable.classList.add('send-qr-table');
         sendTable.querySelectorAll('thead th:last-child, tbody tr td:last-child:not([colspan])').forEach(cell => cell.classList.add('whatsapp-column'));
@@ -1155,8 +1284,116 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
 
     function renderScan() {
         panel.innerHTML = `<div class="panel-heading"><div><h2>Scan attendee QR</h2><p class="subheading">Scan the code to check in the matching SN from the loaded spreadsheet.</p></div></div><div class="camera-box"><video id="camera-video" playsinline muted></video><div class="camera-empty" id="camera-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 5h-4L8 8H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></svg><p>Camera preview appears here.<br>Allow access when prompted.</p></div><div class="camera-actions"><button class="button primary" id="start-camera">Start camera</button><button class="button hidden" id="stop-camera">Stop camera</button></div></div><div id="scan-result" class="scan-result hidden" aria-live="polite"></div>`;
+        const settingsButton = document.createElement('button');
+        settingsButton.className = 'button';
+        settingsButton.id = 'open-welcome-settings';
+        settingsButton.type = 'button';
+        settingsButton.setAttribute('aria-label', 'Welcome settings');
+        settingsButton.title = 'Welcome settings';
+        settingsButton.innerHTML = iconSettings;
+        panel.querySelector('.panel-heading').append(settingsButton);
+        settingsButton.addEventListener('click', openWelcomeSettings);
         document.querySelector('#start-camera').addEventListener('click', startScanner);
         document.querySelector('#stop-camera').addEventListener('click', stopScanner);
+    }
+
+    function openWelcomeSettings() {
+        document.querySelector('#welcome-wa-enabled').checked = welcomeWhatsAppEnabled;
+        document.querySelector('#welcome-wa-template').value = welcomeWhatsAppTemplate;
+        document.querySelector('#welcome-settings-status').textContent = 'Settings apply to this browser session.';
+        document.querySelector('#welcome-settings-modal').classList.add('open');
+    }
+
+    function closeWelcomeSettings() {
+        document.querySelector('#welcome-settings-modal').classList.remove('open');
+    }
+
+    function openInvitationSettings() {
+        document.querySelector('#invitation-wa-template').value = apiTemplate;
+        document.querySelector('#invitation-settings-status').textContent = 'Invitation template is saved for this PHP session.';
+        document.querySelector('#invitation-settings-modal').classList.add('open');
+    }
+
+    function closeInvitationSettings() {
+        document.querySelector('#invitation-settings-modal').classList.remove('open');
+    }
+
+    document.querySelector('#welcome-settings-cancel').addEventListener('click', closeWelcomeSettings);
+    document.querySelector('#welcome-settings-modal').addEventListener('click', event => {
+        if (event.target === event.currentTarget) closeWelcomeSettings();
+    });
+    document.querySelector('#invitation-settings-cancel').addEventListener('click', closeInvitationSettings);
+    document.querySelector('#invitation-settings-modal').addEventListener('click', event => {
+        if (event.target === event.currentTarget) closeInvitationSettings();
+    });
+    document.querySelector('#invitation-settings-save').addEventListener('click', async () => {
+        const template = document.querySelector('#invitation-wa-template').value.trim();
+        const status = document.querySelector('#invitation-settings-status');
+        if (!/^[A-Za-z0-9_]{1,100}$/.test(template)) {
+            status.textContent = 'Template name may contain only letters, numbers, and underscores.';
+            return;
+        }
+        const button = document.querySelector('#invitation-settings-save');
+        button.disabled = true;
+        try {
+            const response = await fetch('?action=template', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ template })
+            });
+            const saved = await response.json();
+            if (!response.ok) throw new Error(saved.error || 'Could not save the invitation template.');
+            apiTemplate = saved.template;
+            closeInvitationSettings();
+            toast('Invitation template saved.');
+        } catch (error) {
+            status.textContent = error.message || 'Could not save the invitation template.';
+        } finally {
+            button.disabled = false;
+        }
+    });
+    document.querySelector('#welcome-settings-save').addEventListener('click', async () => {
+        const enabled = document.querySelector('#welcome-wa-enabled').checked;
+        const template = document.querySelector('#welcome-wa-template').value.trim();
+        const status = document.querySelector('#welcome-settings-status');
+        if (enabled && !/^[A-Za-z0-9_]{1,100}$/.test(template)) {
+            status.textContent = 'Enter a template name using only letters, numbers, and underscores.';
+            return;
+        }
+        const button = document.querySelector('#welcome-settings-save');
+        button.disabled = true;
+        try {
+            const response = await fetch('?action=welcome-settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled, template })
+            });
+            const saved = await response.json();
+            if (!response.ok) throw new Error(saved.error || 'Could not save Welcome WhatsApp settings.');
+            welcomeWhatsAppEnabled = saved.enabled;
+            welcomeWhatsAppTemplate = saved.template;
+            closeWelcomeSettings();
+            toast('Welcome WhatsApp settings saved.');
+        } catch (error) {
+            status.textContent = error.message || 'Could not save Welcome WhatsApp settings.';
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    async function sendWelcomeWhatsApp(row) {
+        try {
+            const response = await fetch('?action=send-welcome', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ record: row })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Could not send Welcome WhatsApp.');
+            return result;
+        } catch (error) {
+            return { sent: false, enabled: welcomeWhatsAppEnabled, error: error.message || 'Could not send Welcome WhatsApp.' };
+        }
     }
 
     async function startScanner() {
@@ -1213,7 +1450,11 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             const saved = await response.json();
             if (!response.ok) throw new Error(saved.error || 'Could not save this check-in.');
             if (!attendanceRows.some(record => record.sn === saved.record.sn)) attendanceRows.push(saved.record);
-            result.textContent = saved.duplicate ? `${row.name} is already checked in.` : `${row.name} checked in successfully.`;
+            let welcomeResult = null;
+            if (!saved.duplicate) welcomeResult = await sendWelcomeWhatsApp(row);
+            result.textContent = saved.duplicate
+                ? `${row.name} is already checked in.`
+                : `${row.name} checked in successfully.${welcomeResult?.enabled ? (welcomeResult.sent ? ' Welcome WhatsApp sent.' : ` Welcome WhatsApp not sent: ${welcomeResult.error}`) : ''}`;
             result.classList.remove('hidden');
             if (!saved.duplicate) await announceWelcome(row);
             if (activeTab === 'attendance') renderAttendance();
@@ -1327,30 +1568,31 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         } catch (error) { toast(error.message || 'Could not load attendance history.'); }
     }
 
-    // ── Absentees settings (stored in localStorage only, never sent to server alone) ──
+    // Missing-message template stays separate from the shared Spreadsheet credentials.
     const absenteesSettingsKey = 'gather-absentees-settings-v1';
-    let absenteesSettings = { username: '', password: '', template: '' };
+    let absenteesSettings = { template: '' };
     try {
         const saved = JSON.parse(localStorage.getItem(absenteesSettingsKey));
         if (saved && typeof saved === 'object') {
-            absenteesSettings.username = saved.username || '';
-            absenteesSettings.password = saved.password || '';
             absenteesSettings.template = saved.template || '';
+            if ('username' in saved || 'password' in saved) {
+                localStorage.setItem(absenteesSettingsKey, JSON.stringify(absenteesSettings));
+            }
         }
     } catch {}
 
     function saveAbsenteesSettings() {
-        localStorage.setItem(absenteesSettingsKey, JSON.stringify(absenteesSettings));
+        localStorage.setItem(absenteesSettingsKey, JSON.stringify({ template: absenteesSettings.template }));
     }
 
     function openAbsenteesSettings() {
         const modal = document.querySelector('#absentees-settings-modal');
-        document.querySelector('#absent-wa-username').value = absenteesSettings.username || apiUsername;
-        document.querySelector('#absent-wa-password').value = '';
-        document.querySelector('#absent-wa-template').value = absenteesSettings.template || apiTemplate;
-        document.querySelector('#absent-settings-status').textContent = absenteesSettings.password ? 'Password is saved for this session.' : 'Password not set yet.';
+        document.querySelector('#absent-wa-template').value = absenteesSettings.template;
+        document.querySelector('#absent-settings-status').textContent = apiConfigured
+            ? 'Using the shared WhatsApp credentials from page settings.'
+            : 'Set the shared WhatsApp username and password in page settings.';
         modal.classList.add('open');
-        document.querySelector('#absent-wa-username').focus();
+        document.querySelector('#absent-wa-template').focus();
     }
 
     function closeAbsenteesSettings() {
@@ -1360,19 +1602,14 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     document.querySelector('#absent-settings-cancel').addEventListener('click', closeAbsenteesSettings);
     document.querySelector('#absentees-settings-modal').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeAbsenteesSettings(); });
     document.querySelector('#absent-settings-save').addEventListener('click', () => {
-        const u = document.querySelector('#absent-wa-username').value.trim();
-        const p = document.querySelector('#absent-wa-password').value;
         const t = document.querySelector('#absent-wa-template').value.trim();
-        if (!u) { document.querySelector('#absent-settings-status').textContent = 'Enter a username.'; return; }
-        absenteesSettings.username = u;
-        if (p) absenteesSettings.password = p;
-        if (t) absenteesSettings.template = t;
-        saveAbsenteesSettings();
-        // Also sync to main API credentials if they differ
-        if (u !== apiUsername || p) {
-            fetch('?action=credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p || '' }) }).catch(() => {});
+        if (!/^[A-Za-z0-9_]{1,100}$/.test(t)) {
+            document.querySelector('#absent-settings-status').textContent = 'Enter a template name using only letters, numbers, and underscores.';
+            return;
         }
-        document.querySelector('#absent-settings-status').textContent = 'Settings saved.';
+        absenteesSettings.template = t;
+        saveAbsenteesSettings();
+        document.querySelector('#absent-settings-status').textContent = 'Missing-message template saved.';
         setTimeout(closeAbsenteesSettings, 700);
         if (activeTab === 'absentees') renderAbsentees();
     });
@@ -1434,10 +1671,9 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     }
 
     async function sendAbsentWhatsApp(row, statusCell) {
-        const template = absenteesSettings.template || apiTemplate;
-        const username = absenteesSettings.username || apiUsername;
-        const password = absenteesSettings.password;
-        if (!password) { toast('Set WhatsApp password in Absentees Settings first.'); return; }
+        const template = absenteesSettings.template;
+        if (!apiConfigured) { toast('Set the shared WhatsApp username and password in page settings first.'); return; }
+        if (!template) { toast('Set the missing-message template in Absentees Settings first.'); return; }
         if (!row.whatsapp) { if (statusCell) { statusCell.textContent = 'No WhatsApp number'; statusCell.className = 'send-status-cell err'; } return; }
         if (statusCell) { statusCell.textContent = 'Sending…'; statusCell.className = 'send-status-cell'; }
         try {
@@ -1461,7 +1697,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     async function sendAllAbsentees(button) {
         const rows = computeAbsenteesClientSide();
         if (!rows.length) { toast('No absentees to message.'); return; }
-        if (!absenteesSettings.password) { toast('Set WhatsApp password in Absentees Settings first.'); return; }
+        if (!apiConfigured) { toast('Set the shared WhatsApp username and password in page settings first.'); return; }
+        if (!absenteesSettings.template) { toast('Set the missing-message template in Absentees Settings first.'); return; }
         button.disabled = true;
         button.textContent = `Sending 0 / ${rows.length}…`;
         let sent = 0, failed = 0;
@@ -1482,7 +1719,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         const absentCount = clientAbsentees.length;
         const totalCount = records.length;
         const checkedInCount = attendanceRows.length;
-        const hasSettings = !!(absenteesSettings.password);
+        const hasSettings = apiConfigured && !!absenteesSettings.template;
 
         panel.innerHTML = `
 <div class="absentees-settings-bar">
@@ -1495,7 +1732,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
 <div class="absentees-overview">
   <div>
     <div class="big-number">${absentCount} <span style="color:#929c93;font-size:16px;font-weight:500">/ ${totalCount}</span></div>
-    <p>participants absent · ${checkedInCount} checked in${!hasSettings ? ' · <strong style="color:#a8412c">WhatsApp password not set — click Settings</strong>' : ''}</p>
+    <p>participants absent · ${checkedInCount} checked in${!hasSettings ? ' · <strong style="color:#a8412c">Set Spreadsheet credentials and missing-message template in Settings</strong>' : ''}</p>
   </div>
   <div class="progress" role="progressbar" aria-valuenow="${totalCount ? Math.round(checkedInCount / totalCount * 100) : 0}" aria-valuemin="0" aria-valuemax="100" style="background:#fad4cc">
     <span style="width:${totalCount ? Math.min(100, Math.round(checkedInCount / totalCount * 100)) : 0}%;background:#a8412c"></span>
