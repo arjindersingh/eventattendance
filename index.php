@@ -1509,17 +1509,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             return Promise.resolve();
         }
         window.speechSynthesis.cancel();
-      //const announcement = ['Welcome', row.name, row.designation, row.institution].filter(value => String(value || '').trim()).join(', ');
         const name = String(row.name ?? '').trim();
-        const designation = String(row.designation ?? '').trim();
-        const institution = String(row.institution ?? '').trim();
-
-        const role = [
-        designation,
-        institution
-        ].filter(Boolean).join(' of ');
-
-        const announcement = `Welcome, ${name}${welcomeAnnouncementText ? `, ${welcomeAnnouncementText}` : ''}${role ? `, ${role}` : ''}, to the School Felicitation Ceremony for Academic Excellence.`;
+        const announcement = `Welcome, ${name}${welcomeAnnouncementText ? `, ${welcomeAnnouncementText}` : ''}.`;
         const utterance = new SpeechSynthesisUtterance(announcement);
         utterance.lang = 'en-IN';
         const indianVoices = window.speechSynthesis.getVoices().filter(voice => /^en-IN$/i.test(voice.lang));
