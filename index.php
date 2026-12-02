@@ -199,22 +199,37 @@ if (isset($_GET['action'])) {
         respondJson([
             'enabled' => (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? false),
             'template' => (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: '')),
+            'announcementEnabled' => (bool) ($_SESSION['welcome_announcement_enabled'] ?? true),
+            'announcementText' => (string) ($_SESSION['welcome_announcement_text'] ?? ''),
         ]);
     }
     if ($action === 'welcome-settings' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $input = json_decode((string) file_get_contents('php://input'), true);
         $enabled = ($input['enabled'] ?? false) === true;
         $template = trim((string) ($input['template'] ?? ''));
+        $announcementEnabled = ($input['announcementEnabled'] ?? true) === true;
+        $announcementText = trim((string) ($input['announcementText'] ?? ''));
         if ($enabled && !preg_match('/^[A-Za-z0-9_]{1,100}$/', $template)) {
             respondJson(['error' => 'Enter a template name using only letters, numbers, and underscores.'], 422);
         }
         if ($template !== '' && !preg_match('/^[A-Za-z0-9_]{1,100}$/', $template)) {
             respondJson(['error' => 'Template name may contain only letters, numbers, and underscores.'], 422);
         }
+        if (strlen($announcementText) > 2000) {
+            respondJson(['error' => 'Announcement text must be 500 characters or fewer.'], 422);
+        }
         $_SESSION['welcome_whatsapp_enabled'] = $enabled;
         $_SESSION['welcome_whatsapp_template'] = $template;
+        $_SESSION['welcome_announcement_enabled'] = $announcementEnabled;
+        $_SESSION['welcome_announcement_text'] = $announcementText;
         session_write_close();
-        respondJson(['saved' => true, 'enabled' => $enabled, 'template' => $template]);
+        respondJson([
+            'saved' => true,
+            'enabled' => $enabled,
+            'template' => $template,
+            'announcementEnabled' => $announcementEnabled,
+            'announcementText' => $announcementText,
+        ]);
     }
     if ($action === 'send-welcome' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $enabled = (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? false);
@@ -704,6 +719,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         .worksheet-form .field{flex:1}
         @media(max-width:540px){.worksheet-form{flex-direction:column;align-items:stretch}}
         .field input[type=text],.field input[type=password],.field input[type=url]{width:100%;min-height:39px;padding:9px 10px;border:1px solid #dfe3dc;border-radius:6px;background:white;color:var(--ink);font-size:12px}
+        .field textarea{width:100%;min-height:72px;padding:9px 10px;border:1px solid #dfe3dc;border-radius:6px;background:white;color:var(--ink);font:inherit;font-size:12px;resize:vertical}
         .sheet-error{grid-column:1/-1;margin:0;color:#a8412c;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
         .tab.active{background:#dff2e5;color:#1b5e42;box-shadow:inset 0 -2px #d56b42}
         .panel{border-top:3px solid #48a878}
@@ -772,12 +788,14 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     </div>
   </div>
 </div>
-<div class="absentees-settings-modal" id="welcome-settings-modal" role="dialog" aria-modal="true" aria-label="Welcome WhatsApp settings">
+<div class="absentees-settings-modal" id="welcome-settings-modal" role="dialog" aria-modal="true" aria-label="Scan QR welcome settings">
   <div class="settings-card">
-    <h3>Welcome WhatsApp Settings</h3>
+    <h3>Scan QR Welcome Settings</h3>
+    <label class="settings-toggle" for="welcome-announcement-enabled"><input id="welcome-announcement-enabled" type="checkbox" checked> Speak an announcement after check-in</label>
+    <div class="field" style="margin-top:16px"><label for="welcome-announcement-text">Announcement text (spoken after "Welcome" and the attendee's name)</label><textarea id="welcome-announcement-text" maxlength="500" rows="3" placeholder="For example: welcome to our event"></textarea></div>
     <label class="settings-toggle" for="welcome-wa-enabled"><input id="welcome-wa-enabled" type="checkbox"> Send a WhatsApp welcome after check-in</label>
     <div class="field" style="margin-top:16px"><label for="welcome-wa-template">Welcome WhatsApp template name</label><input id="welcome-wa-template" type="text" autocomplete="off"></div>
-    <p class="field-hint">Used only for welcomes after a successful check-in. Parameters: Name, Designation, and Institution.</p>
+    <p class="field-hint">The announcement text is added after the attendee's name. WhatsApp welcomes are sent only after a successful check-in. Parameters: Name, Designation, and Institution.</p>
     <p class="field-hint" id="welcome-settings-status"></p>
     <div class="settings-card-actions">
       <button class="button" id="welcome-settings-cancel">Cancel</button>
@@ -807,6 +825,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     let apiTemplate = <?= json_encode((string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: 'education_conclave_qr_pass')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     let welcomeWhatsAppEnabled = <?= !empty($_SESSION['welcome_whatsapp_enabled']) ? 'true' : 'false' ?>;
     let welcomeWhatsAppTemplate = <?= json_encode((string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: '')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
+    let welcomeAnnouncementEnabled = <?= ($_SESSION['welcome_announcement_enabled'] ?? true) ? 'true' : 'false' ?>;
+    let welcomeAnnouncementText = <?= json_encode((string) ($_SESSION['welcome_announcement_text'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     const requiredHeaders = ['sn', 'name', 'designation', 'institution', 'whatsapp'];
     const storageKey = 'gather-attendance-sheet-v1';
     const panel = document.querySelector('#panel');
@@ -1300,7 +1320,9 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     function openWelcomeSettings() {
         document.querySelector('#welcome-wa-enabled').checked = welcomeWhatsAppEnabled;
         document.querySelector('#welcome-wa-template').value = welcomeWhatsAppTemplate;
-        document.querySelector('#welcome-settings-status').textContent = 'Settings apply to this browser session.';
+        document.querySelector('#welcome-announcement-enabled').checked = welcomeAnnouncementEnabled;
+        document.querySelector('#welcome-announcement-text').value = welcomeAnnouncementText;
+        document.querySelector('#welcome-settings-status').textContent = 'Settings are saved for this PHP session.';
         document.querySelector('#welcome-settings-modal').classList.add('open');
     }
 
@@ -1355,6 +1377,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     document.querySelector('#welcome-settings-save').addEventListener('click', async () => {
         const enabled = document.querySelector('#welcome-wa-enabled').checked;
         const template = document.querySelector('#welcome-wa-template').value.trim();
+        const announcementEnabled = document.querySelector('#welcome-announcement-enabled').checked;
+        const announcementText = document.querySelector('#welcome-announcement-text').value.trim();
         const status = document.querySelector('#welcome-settings-status');
         if (enabled && !/^[A-Za-z0-9_]{1,100}$/.test(template)) {
             status.textContent = 'Enter a template name using only letters, numbers, and underscores.';
@@ -1366,16 +1390,18 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
             const response = await fetch('?action=welcome-settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ enabled, template })
+                body: JSON.stringify({ enabled, template, announcementEnabled, announcementText })
             });
             const saved = await response.json();
-            if (!response.ok) throw new Error(saved.error || 'Could not save Welcome WhatsApp settings.');
+            if (!response.ok) throw new Error(saved.error || 'Could not save Scan QR welcome settings.');
             welcomeWhatsAppEnabled = saved.enabled;
             welcomeWhatsAppTemplate = saved.template;
+            welcomeAnnouncementEnabled = saved.announcementEnabled;
+            welcomeAnnouncementText = saved.announcementText;
             closeWelcomeSettings();
-            toast('Welcome WhatsApp settings saved.');
+            toast('Scan QR welcome settings saved.');
         } catch (error) {
-            status.textContent = error.message || 'Could not save Welcome WhatsApp settings.';
+            status.textContent = error.message || 'Could not save Scan QR welcome settings.';
         } finally {
             button.disabled = false;
         }
@@ -1475,6 +1501,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     }
 
     function announceWelcome(row) {
+        if (!welcomeAnnouncementEnabled) return Promise.resolve();
         const resumeMusic = !audio.paused;
         audio.pause();
         if (!('speechSynthesis' in window) || !('SpeechSynthesisUtterance' in window)) {
@@ -1492,9 +1519,7 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         institution
         ].filter(Boolean).join(' of ');
 
-        const guest = [name, role].filter(Boolean).join(', ');
-
-        const announcement = `Welcome, ${guest}, to the School Felicitation Ceremony for Academic Excellence.`;
+        const announcement = `Welcome, ${name}${welcomeAnnouncementText ? `, ${welcomeAnnouncementText}` : ''}${role ? `, ${role}` : ''}, to the School Felicitation Ceremony for Academic Excellence.`;
         const utterance = new SpeechSynthesisUtterance(announcement);
         utterance.lang = 'en-IN';
         const indianVoices = window.speechSynthesis.getVoices().filter(voice => /^en-IN$/i.test(voice.lang));
