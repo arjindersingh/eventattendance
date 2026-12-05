@@ -1870,7 +1870,6 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     }
     render();
     refreshAttendance();
-    if (!records.length && preferredSpreadsheet) loadSpreadsheetFromFolder(preferredSpreadsheet);
 })();
 </script>
 </body>
