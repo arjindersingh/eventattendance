@@ -1,6 +1,13 @@
 <?php
 declare(strict_types=1);
 
+$settings = require __DIR__ . '/settings.php';
+$defaultGoogleSheetUrl = (string) ($settings['google_sheet_url'] ?? '');
+$defaultWorksheet = (string) ($settings['worksheet'] ?? '');
+$defaultInvitationTemplate = (string) ($settings['invitation_whatsapp_template'] ?? 'education_conclave_qr_pass');
+$defaultWelcomeEnabled = (bool) ($settings['welcome_whatsapp_enabled'] ?? false);
+$defaultWelcomeTemplate = (string) ($settings['welcome_whatsapp_template'] ?? '');
+$defaultAttendanceStatusTemplate = (string) ($settings['attendance_status_whatsapp_template'] ?? '');
 $sheetExtensions = ['xlsx', 'xls', 'csv'];
 $musicExtensions = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'];
 $spreadsheetFiles = [];
@@ -197,8 +204,8 @@ if (isset($_GET['action'])) {
     }
     if ($action === 'welcome-settings' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         respondJson([
-            'enabled' => (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? false),
-            'template' => (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: '')),
+            'enabled' => (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? $defaultWelcomeEnabled),
+            'template' => (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: $defaultWelcomeTemplate)),
             'announcementEnabled' => (bool) ($_SESSION['welcome_announcement_enabled'] ?? true),
             'announcementText' => (string) ($_SESSION['welcome_announcement_text'] ?? ''),
         ]);
@@ -232,7 +239,7 @@ if (isset($_GET['action'])) {
         ]);
     }
     if ($action === 'send-welcome' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-        $enabled = (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? false);
+        $enabled = (bool) ($_SESSION['welcome_whatsapp_enabled'] ?? $defaultWelcomeEnabled);
         if (!$enabled) {
             respondJson(['sent' => false, 'enabled' => false, 'error' => 'Welcome WhatsApp messages are turned off.']);
         }
@@ -242,7 +249,7 @@ if (isset($_GET['action'])) {
         if (strlen($phone) > 10 && str_starts_with($phone, '91')) {
             $phone = substr($phone, 2);
         }
-        $template = (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: ''));
+        $template = (string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: $defaultWelcomeTemplate));
         $password = (string) ($_SESSION['bhsms_password'] ?? (getenv('BHSMS_PASSWORD') ?: ''));
         if ($template === '' || !preg_match('/^[A-Za-z0-9_]{1,100}$/', $template)) {
             respondJson(['sent' => false, 'enabled' => true, 'error' => 'Set a valid Welcome WhatsApp template in Scan QR settings.']);
@@ -515,7 +522,7 @@ if (isset($_GET['action'])) {
             'pass' => $password,
             'sender' => getenv('BHSMS_SENDER') ?: 'BUZWAP',
             'phone' => $phone,
-            'text' => preg_match('/^[A-Za-z0-9_]{1,100}$/', (string) ($input['template'] ?? '')) ? (string) $input['template'] : (string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: 'education_conclave_qr_pass')),
+            'text' => preg_match('/^[A-Za-z0-9_]{1,100}$/', (string) ($input['template'] ?? '')) ? (string) $input['template'] : (string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: $defaultInvitationTemplate)),
             'priority' => 'wa',
             'stype' => 'normal',
             'Params' => implode(',', array_map(static fn(string $key): string => str_replace(',', ' ', (string) ($row[$key] ?? '')), ['name', 'designation', 'institution'])),
@@ -692,6 +699,8 @@ if (isset($_GET['sheet'])) {
 $spreadsheetFilesJson = json_encode($spreadsheetFiles, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT);
 $musicFilesJson = json_encode($musicFiles, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT);
 $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT);
+$defaultGoogleSheetUrlJson = json_encode($defaultGoogleSheetUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT);
+$defaultWorksheetJson = json_encode($defaultWorksheet, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT);
 ?>
 <!doctype html>
 <html lang="en">
@@ -820,11 +829,14 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     const serverSheets = <?= $spreadsheetFilesJson ?: '[]' ?>;
     const serverMusic = <?= $musicFilesJson ?: '[]' ?>;
     const preferredSpreadsheet = <?= $defaultSpreadsheetJson ?: '""' ?>;
+    const defaultGoogleSheetUrl = <?= $defaultGoogleSheetUrlJson ?: '""' ?>;
+    const defaultWorksheet = <?= $defaultWorksheetJson ?: '""' ?>;
+    const defaultAttendanceStatusTemplate = <?= json_encode($defaultAttendanceStatusTemplate, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     let apiUsername = <?= json_encode((string) ($_SESSION['bhsms_user'] ?? (getenv('BHSMS_USER') ?: 'InnocentWTS')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     let apiConfigured = <?= (!empty($_SESSION['bhsms_password']) || (bool) (getenv('BHSMS_PASSWORD') ?: '')) ? 'true' : 'false' ?>;
-    let apiTemplate = <?= json_encode((string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: 'education_conclave_qr_pass')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
-    let welcomeWhatsAppEnabled = <?= !empty($_SESSION['welcome_whatsapp_enabled']) ? 'true' : 'false' ?>;
-    let welcomeWhatsAppTemplate = <?= json_encode((string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: '')), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
+    let apiTemplate = <?= json_encode((string) ($_SESSION['bhsms_template'] ?? (getenv('BHSMS_TEMPLATE') ?: $defaultInvitationTemplate)), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
+    let welcomeWhatsAppEnabled = <?= ($_SESSION['welcome_whatsapp_enabled'] ?? $defaultWelcomeEnabled) ? 'true' : 'false' ?>;
+    let welcomeWhatsAppTemplate = <?= json_encode((string) ($_SESSION['welcome_whatsapp_template'] ?? (getenv('BHSMS_WELCOME_TEMPLATE') ?: $defaultWelcomeTemplate)), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     let welcomeAnnouncementEnabled = <?= ($_SESSION['welcome_announcement_enabled'] ?? true) ? 'true' : 'false' ?>;
     let welcomeAnnouncementText = <?= json_encode((string) ($_SESSION['welcome_announcement_text'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
     const requiredHeaders = ['sn', 'name', 'designation', 'institution', 'whatsapp'];
@@ -833,8 +845,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     const audio = document.querySelector('#audio-player');
     let records = [];
     let sourceName = '';
-    let googleSheetUrl = '';
-    let currentSheetName = '';
+    let googleSheetUrl = defaultGoogleSheetUrl;
+    let currentSheetName = defaultWorksheet;
     let loadedWorkbook = null;
     let loadedWorkbookName = '';
     let availableSheets = [];
@@ -1586,11 +1598,11 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
 
     // Missing-message template stays separate from the shared Spreadsheet credentials.
     const absenteesSettingsKey = 'gather-absentees-settings-v1';
-    let absenteesSettings = { template: '' };
+    let absenteesSettings = { template: defaultAttendanceStatusTemplate };
     try {
         const saved = JSON.parse(localStorage.getItem(absenteesSettingsKey));
         if (saved && typeof saved === 'object') {
-            absenteesSettings.template = saved.template || '';
+            absenteesSettings.template = saved.template || defaultAttendanceStatusTemplate;
             if ('username' in saved || 'password' in saved) {
                 localStorage.setItem(absenteesSettingsKey, JSON.stringify(absenteesSettings));
             }
@@ -1860,8 +1872,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
         if (saved && Array.isArray(saved.records)) {
             records = saved.records;
             sourceName = saved.sourceName || '';
-            googleSheetUrl = saved.googleSheetUrl || '';
-            currentSheetName = saved.currentSheetName || '';
+            googleSheetUrl = saved.googleSheetUrl || defaultGoogleSheetUrl;
+            currentSheetName = saved.currentSheetName || defaultWorksheet;
             availableSheets = Array.isArray(saved.availableSheets) ? saved.availableSheets : [];
             loadedWorkbookName = saved.loadedWorkbookName || '';
         }
@@ -1870,7 +1882,8 @@ $defaultSpreadsheetJson = json_encode($defaultSpreadsheet, JSON_HEX_TAG | JSON_H
     }
     render();
     refreshAttendance();
-    if (!records.length && preferredSpreadsheet) loadSpreadsheetFromFolder(preferredSpreadsheet);
+    if (!records.length && googleSheetUrl) loadSelectedSheet(currentSheetName);
+    else if (!records.length && preferredSpreadsheet) loadSpreadsheetFromFolder(preferredSpreadsheet);
 })();
 </script>
 </body>
