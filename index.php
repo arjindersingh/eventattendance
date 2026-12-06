@@ -1489,12 +1489,12 @@ $defaultWorksheetJson = json_encode($defaultWorksheet, JSON_HEX_TAG | JSON_HEX_A
             if (!response.ok) throw new Error(saved.error || 'Could not save this check-in.');
             if (!attendanceRows.some(record => record.sn === saved.record.sn)) attendanceRows.push(saved.record);
             let welcomeResult = null;
-            if (!saved.duplicate) welcomeResult = await sendWelcomeWhatsApp(row);
+            if (!saved.duplicate) welcomeResult = await sendWelcomeWhatsApp(saved.record);
             result.textContent = saved.duplicate
-                ? `${row.name} is already checked in.`
-                : `${row.name} checked in successfully.${welcomeResult?.enabled ? (welcomeResult.sent ? ' Welcome WhatsApp sent.' : ` Welcome WhatsApp not sent: ${welcomeResult.error}`) : ''}`;
+                ? `${saved.record.name} is already checked in.`
+                : `${saved.record.name} checked in successfully.${welcomeResult?.enabled ? (welcomeResult.sent ? ' Welcome WhatsApp sent.' : ` Welcome WhatsApp not sent: ${welcomeResult.error}`) : ''}`;
             result.classList.remove('hidden');
-            if (!saved.duplicate) await announceWelcome(row);
+            if (!saved.duplicate) await announceWelcome(saved.record);
             if (activeTab === 'attendance') renderAttendance();
             if (activeTab === 'absentees') renderAbsentees();
             resumeScanning(900);
@@ -1882,8 +1882,6 @@ $defaultWorksheetJson = json_encode($defaultWorksheet, JSON_HEX_TAG | JSON_HEX_A
     }
     render();
     refreshAttendance();
-    if (!records.length && googleSheetUrl) loadSelectedSheet(currentSheetName);
-    else if (!records.length && preferredSpreadsheet) loadSpreadsheetFromFolder(preferredSpreadsheet);
 })();
 </script>
 </body>
